@@ -105,6 +105,13 @@ HTTP/1.2〜1.9の要求はHTTP/1.1と同じ規則で扱う(HTTP-04)。受信し�
 - **SIGPIPE**は親でSIG_IGNとする既決定を維持し、MSG_NOSIGNALの併用を前提にしない。
 - CGI待機中の切断・半閉鎖・追加受信と停止/回収はCGI-107〜118を維持する。通常ソケットの規則でCGI-113の切断判定を上書きしない。
 
+**合意済み(DC-01〜04・2026-12-11)**: 正本は [Requirementsのファイル処理中の切断](../Requirements.md#file-task-disconnect)。READING_FILE・WRITING_FILE・GENERATING_AUTOINDEXにも、WAITING_CGIのCGI-113/114と同じ規則を適用する。
+
+- 受信EOFまでPOLLINを監視し、追加受信は各周最大1回・8 KiB(HTTP-65)で読み捨てる。合計量に上限は設けず、ファイル処理期限と送信期限で打ち切る。未読データを残したcloseによるRST([RFC 1122 §4.2.2.13](https://www.rfc-editor.org/rfc/rfc1122#page-87))と、受信バッファ満杯によるクライアントの送信停止を避けるため。
+- recv=0は半閉鎖([RFC 9293 §3.6](https://www.rfc-editor.org/rfc/rfc9293#section-3.6))として記録し、処理を続ける。EOF後のソケットは読み取り可能と報告され続けるため、POLLIN監視を外す。
+- POLLHUP・POLLERR・POLLNVAL・recvの負値はCLOSINGへ進み、タスクをcancelする。これらは`events`に指定しなくても返る([poll(2)](https://man7.org/linux/man-pages/man2/poll.2.html))。Linuxでは相手のFINだけならPOLLIN(recv=0)、RSTや双方向の終了ならPOLLERR/POLLHUPが返る(カーネル実装`tcp_poll`)。
+- 保存中の切断もcancelし、今回新規作成した途中ファイルを削除する。保存を完了させる特例は設けない。
+
 ## N7 タイムアウト設計 【tasugiya, R:S, D:S, ★★】
 
 **合意済み(HTTP-68〜70)**: 受信はacceptから60秒、送信は最終応答の送信バッファ準備から60秒で、途中のI/Oでは延長しない。未完了の受信期限は受信済みなら408、空接続なら応答なしclose。送信期限はcloseだけで別のHTTP応答を追加しない。全送信後の切断待ちは1秒。CGIは起動から10秒の504を維持する。
@@ -124,7 +131,10 @@ HTTP/1.2〜1.9の要求はHTTP/1.1と同じ規則で扱う(HTTP-04)。受信し�
 ## N9 リソース管理・クラッシュ防止 【tasugiya(主)/共, R:M, D:M, ★★★】
 
 - 「どんな状況でもクラッシュ禁止」(メモリ不足含む)への設計: 
-  - 例外方針: 通常の失敗は戻り値方式、例外は接続処理側で捕捉する。std::bad_alloc時は当該接続のfd・保持本文・送信バッファ等を回収してcloseし、追加確保を伴う500の再生成や復旧は行わない。ほかの接続を継続し、関連CGIは既存の停止/回収へ進める。具体的な捕捉位置と回収経路は実装設計で確認する。
+  - 例外方針: 通常の失敗は戻り値方式、例外は接続処理側で捕捉する。std::bad_alloc時は当該接続のfd・保持本文・送信バッファ等を回収してcloseし、追加確保を伴う500の再生成や復旧は行わない。ほかの接続を継続し、関連CGIは既存の停止/回収へ進める。捕捉位置と回収経路は2026-12-11に[EX-01〜04](../Requirements.md#exception-containment)で合意済み。
+  - **合意済み(EX-01〜04・2026-12-11)**: EventLoopの各処理単位(listen・Client・CGIイベント、期限確認、ファイルタスクのstep)をtry/catchで囲み、捕捉したら対象ClientをCLOSINGにして継続する。回収処理はメモリを確保せず、例外を投げず、再呼び出しで二重closeしない。捕捉節のログは固定文字列のみ。`std::exception`を捕捉し、最外周に保険の`catch(...)`を1か所置く。`main`だけでの捕捉はサーバー全体が止まるため採用しない。
+  - **合意済み(EX-03)**: pollfdsの毎周再構築を維持し、容量`listen数 + Client数 + 2×CGIプロセス数`を増加後の数でClient確定・CGI起動の前に`reserve`する。余裕分は設けない。C++98は`reserve`後に指定数を超えるまで再確保しないため、再構築自体は確保せず、確保の失敗箇所を新規受付とCGI起動に限定できる。
+  - Linuxは既定でオーバーコミットするため、`bad_alloc`が実際に起きるのは`ulimit -v`などで上限を設けた場合に限られ、OOM killerの`SIGKILL`は捕捉できない([malloc(3)](https://man7.org/linux/man-pages/man3/malloc.3.html)、[overcommit-accounting](https://www.kernel.org/doc/html/latest/mm/overcommit-accounting.html))。
   - `std::string`/`vector` の無制限成長の防止(ヘッダー/ボディ/CGI出力に上限)。
   - ゼロ除算、範囲外アクセス、NULL参照、`std::string::substr` の例外(`out_of_range`)など、C++98特有のクラッシュ要因の洗い出し。
 
