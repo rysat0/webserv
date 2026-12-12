@@ -208,6 +208,7 @@
 | CGIのREMOTE_ADDR | CGI-36: 接続元のIPv4アドレスがドット区切りの10進数で渡され、ポート番号を含まないことを確認する。X-Forwarded-For等に異なる値があってもREMOTE_ADDRが変わらず、変数の空文字列・省略がないことを確認する |
 | accept直後の接続先情報取得失敗 | [接続先情報の取得失敗時の契約](../Requirements.md#getsockname-failure)に従い、新規接続だけgetsocknameの失敗を注入する。該当fdを一度だけ閉じ、Client生成・poll登録・Router呼び出し・応答送信が行われず、既存の接続と以後の正常な新規接続が処理されることを確認する。成功時は実際のローカルIPv4とポートがConnectionInfoに入ることを確認する |
 | acceptの手順と失敗 | [2026-12-11合意](../Requirements.md#accept-procedure): 多数の同時接続(siege等)で、各listen fdにつき各周1回のacceptでも全接続が受け付けられることを確認。listen/接続ソケットがO_NONBLOCKであることを確認する。`ulimit -n`を小さくしてfdを枯渇させ、accept失敗時にlisten fdが100 msだけ外れてCPUの空回りが起きず、ログが連続失敗の初回だけで、fd解放後に待っていた接続が受け付けられることを確認。O_NONBLOCK/FD_CLOEXEC設定・reserve・Client生成の失敗を注入し、新規fdだけが閉じられて既存の接続が進むことを確認する |
+| pollの失敗とSIGINT | [2026-12-11合意](../Requirements.md#poll-failure): CGI実行中・大きなファイルの送信中・アップロード保存中にSIGINTを送り、最大100 ms程度で終了処理が始まり、CGIの停止・回収と全fd/メモリの回収を終えて終了することを確認。終了処理中の2回目のSIGINTで二重解放や異常終了が起きないことを確認する。poll失敗の注入(テスト用の差し替え)で、reventsを読まずに期限確認とファイルタスクが進み、ログが連続失敗の初回だけで、サーバーが終了しないことを確認する |
 | CGIのSERVER_NAME | CGI-37: Hostのポート部分が除かれ、名前の大小文字が保持されることを確認する。HTTP/1.0でHostなしならgetsocknameで取得した接続のサーバー側IPを渡し、listenの0.0.0.0や接続元IPを代用せず、変数の空文字列・省略がないことを確認する |
 | CGIのSERVER_SOFTWARE省略 | CGI-38: CGIへ渡す環境変数にSERVER_SOFTWAREが含まれず、固定値や空文字列で設定されていないことを確認する |
 | CGIのHTTP_*変換 | CGI-39: 転送対象についてAccept→HTTP_ACCEPT、User-Agent→HTTP_USER_AGENT、X-Test→HTTP_X_TEST等の名前の変換を確認する。ヘッダー名の大小文字によらず同じ変換となり、値は前後SP/HTABを除去して大小文字を保持することを確認する。転送対象・重複・名前の検証はCGI-40〜49・75〜83に従う |
@@ -286,7 +287,7 @@
 | # | 論点 | 影響範囲 |
 |---|---|---|
 | Q1 | **関数制約とDateの暫定案**: C++98標準ライブラリとOS/POSIX等の外部関数を区別する(Requirements §4)。std::removeは2026-10-07のユーザー決定により使用可能とし、DELETEと途中ファイルの削除手段はHTTP-50で確定済み。_exit・clock_gettimeの使用不可はCGI-119の既決定を維持。Dateの暦日時取得手段はHTTP-56の別の設計判断として残し、std::removeの採用でDate生成まで確定したとは扱わない。経過時間はHTTP-70/CGI-124〜126の/proc/uptime採用案、ログはHTTP-73の日時省略を維持し、代替案は実環境で検証する | N7, C8, H8 |
-| Q2 | read/write/recv/send後のerrno参照禁止は確定済み。stat/access/waitpidとstd::removeの失敗分類では合意済み規則を使う。std::remove自身の失敗直後のerrnoと、保存失敗のread/write後のerrnoを混同しない。acceptの失敗処理は2026-12-11に[AC-01〜05](../Requirements.md#accept-procedure)で合意済み。残るpoll自体の失敗処理はN5で具体化する | N5 |
+| Q2 | read/write/recv/send後のerrno参照禁止は確定済み。stat/access/waitpidとstd::removeの失敗分類では合意済み規則を使う。std::remove自身の失敗直後のerrnoと、保存失敗のread/write後のerrnoを混同しない。acceptの失敗処理は2026-12-11に[AC-01〜05](../Requirements.md#accept-procedure)で合意済み。poll自体の失敗処理も同日に[PL-01〜04](../Requirements.md#poll-failure)で合意済み | N5 |
 | Q3 | 評価で想定されるアップロードの手段(ブラウザのフォーム/curl) | C6 |
 | Q4 | `Requirements.md` の「norminette不要」「Linux限定」の最終確認(キャンパスルール) | 全体 |
 

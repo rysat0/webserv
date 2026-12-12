@@ -101,7 +101,9 @@ HTTP/1.2〜1.9の要求はHTTP/1.1と同じ規則で扱う(HTTP-04)。受信し�
 - `EMFILE`(fd枯渇)時の `accept` 失敗 → listen fd が常にPOLLINのままになるbusy loop化(対策: 接続数上限、失敗時のログ抑制)。
 - **合意済み(AC-04・2026-12-11)**: accept失敗は原因をerrnoで区別せず、固定文字列のログ(連続失敗の初回のみ)を出し、そのlisten fdを100 msだけpoll対象から外す。計時失敗時は外さない。接続数上限は設けない(HTTP-72)。
 
-> **未実施の検証**: 「poll→各方向1回」の部分送受信・再通知・EOF/RST・ハングの有無は04で確認する。accept/poll自体の失敗処理はtasugiya側の残る内部設計であり、HTTP 10項目の完了と混同しない。
+- **合意済み(PL-01〜02・2026-12-11)**: poll自体の-1はSIGINTフラグで判定し、それ以外は一時的な失敗としてイベント0件の周を続ける。errnoで分岐しない。
+
+> **未実施の検証**: 「poll→各方向1回」の部分送受信・再通知・EOF/RST・ハングの有無は04で確認する。accept/poll自体の失敗処理は2026-12-11にAC-01〜05・PL-01〜04で合意済み。
 
 ## N6 クライアント切断・SIGPIPE・shutdown 【tasugiya, R:M, D:S, ★★★】
 
@@ -130,6 +132,7 @@ HTTP/1.2〜1.9の要求はHTTP/1.1と同じ規則で扱う(HTTP-04)。受信し�
 
 - `signal()` のみ許可(`sigaction` は許可外)。ハンドラ内で安全にできること(**`volatile sig_atomic_t` フラグ設定のみ**)。
 - SIGINT: フラグ方式のグレースフル終了(決定済み)。pollがEINTRで返る → フラグ確認 → cleanup。
+- **合意済み(PL-01〜04・2026-12-11)**: 正本は [Requirementsのpoll失敗処理](../Requirements.md#poll-failure)。pollの-1はerrnoを見ずSIGINTフラグで判定し、フラグがなければreventsを読まずイベント0件の周として期限確認・ファイルタスク・周末削除を続ける(ログは連続失敗の初回のみ、終了しない)。フラグは各周の先頭とpoll復帰直後に確認し、競合による遅れは最大100 msとして受け入れる。2回目のSIGINTは追加動作なし。pollはハンドラーを持つシグナルで割り込まれると常にEINTRで失敗する([signal(7)](https://man7.org/linux/man-pages/man7/signal.7.html))。
 - **合意済み(WF-01・2026-12-11)**: SIGINTは即時終了とし、処理中の応答も打ち切る(CGI-118)。保存中のアップロードはcancelして途中ファイルを削除し、保存済みファイルは残す。nginxのINT/TERM(即時終了)とQUIT(処理中の要求を終えてから終了)の区別に合わせた([nginx: Controlling nginx](https://nginx.org/en/docs/control.html))。正本は [Requirementsの保存の異常経路](../Requirements.md#file-write-abnormal)。
 - SIGPIPE: 無視(決定済み)。
 - SIGCHLD: ハンドラー・SIG_IGNによる自動回収を追加せず、EventLoopがwaitpid(pid, &st, WNOHANG)で回収する(CGI-109・110)。実行中/回収待ちはpoll待ち時間を最大100 msとする(CGI-111)。

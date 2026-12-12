@@ -827,6 +827,19 @@ getsocknameが失敗したら、EventLoopが新規接続のfdを一度だけclos
 
 根拠: 課題PDFは、listenを含む全I/Oを単一pollで扱い、準備通知のないソケットI/Oを0点とし、read/write後のerrnoによる分岐を禁止する。1回のPOLLINで複数回acceptすると2回目以降は準備確認のない呼び出しとなり、キューが空かどうかをerrnoなしでは判定できないため、AC-01とする。poll後でもacceptまでに接続がキューから消え得るため、listenソケットを非ブロッキングにする。Linuxではacceptした接続はO_NONBLOCKを継承しない([accept(2)](https://man7.org/linux/man-pages/man2/accept.2.html))。acceptは課題PDFのerrno禁止の対象(read/write)ではないが、評価で疑われないよう原因で分岐しない。fd枯渇時は接続がキューに残ってlisten fdがPOLLINのままとなり空回りするため、AC-04の一時停止で防ぐ。待たされた接続はbacklogに残り、溢れた場合もクライアントのTCPがSYNを再送する。backlogは`somaxconn`(Linux 5.4以降の既定4096)を超えると切り詰められる([listen(2)](https://man7.org/linux/man-pages/man2/listen.2.html))。nginxのLinuxでの既定は511([nginx listen](https://nginx.org/en/docs/http/ngx_http_core_module.html#listen))。実装・試験は未完了。
 
+<a id="poll-failure"></a>
+
+### poll自体の失敗処理とSIGINTの確認(2026-12-11合意)
+
+| ID | 項目 | 決定 |
+|---|---|---|
+| PL-01 | -1の判定 | pollが-1を返したら、errnoを見ずにSIGINTのフラグで判定する。フラグが立っていればCGI-118の終了処理へ進み、立っていなければ一時的な失敗(PL-02)として扱う |
+| PL-02 | 一時的な失敗の周 | reventsを読まず、イベント0件の周として扱う。期限確認・ファイルタスクの進行・周末削除は通常どおり行う。固定文字列のログを連続失敗の初回だけ出す。失敗回数によるサーバーの終了は行わない |
+| PL-03 | SIGINTの確認時期 | フラグは各周の先頭と、poll復帰直後(成功・失敗を問わず)に確認する。確認後poll開始前にSIGINTが届いた場合の遅れは、最大待ち時間100 ms(HTTP-70)の範囲として受け入れる |
+| PL-04 | 2回目のSIGINT | 終了処理中に再度SIGINTを受けても、フラグが立つだけで追加の動作はしない。CGI-118の終了処理はCGIの停止・回収で有限時間で終わるため、強制終了の経路は設けない |
+
+根拠: 課題PDFは単一poll・無期限ハング禁止・常時応答可能を求め、errno禁止はread/write後の規定である。pollの失敗原因はEINTR・ENOMEM・EFAULT・EINVAL([poll(2)](https://man7.org/linux/man-pages/man2/poll.2.html))で、EFAULTは誤り、EINVALは監視fd数が開いているfd数を超えないため設計上起きず、ENOMEMは一時的である。pollはハンドラーを持つシグナルで割り込まれると`SA_RESTART`にかかわらずEINTRで失敗する([signal(7)](https://man7.org/linux/man-pages/man7/signal.7.html))。ハンドラーを持つシグナルはSIGINTだけなので、フラグでSIGINTによる割り込みを判定できる。ハンドラーではフラグ設定だけを行う([signal-safety(7)](https://man7.org/linux/man-pages/man7/signal-safety.7.html))。確認とpollの間の競合を防ぐ`ppoll`は許可関数にない。sleep系の関数も許可関数にないため、失敗時に待って再試行する方式はとらない。実装・試験は未完了。
+
 <a id="http-network-boundary"></a>
 
 ### ネットワーク境界・計時・通常ファイルI/Oの合意事項(HTTP 10/10・2026-10-07)
