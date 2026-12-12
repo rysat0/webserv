@@ -378,7 +378,7 @@ AutoindexTaskが開いているディレクトリ、取得済み項目名、ソ�
 
 Routerは既存のlocation/root/alias/index/autoindex設定に従う対象の解決と、一覧生成へ進む判断を担当する。共有型とRouteResultは下記のAutoindexRequest/AUTOINDEX_REQUIREDを採用する。開始APIは下記のstartを採用する。進行APIは下記のstepを採用する。結果取得は下記のtakeBodyを採用する。回収は下記のcancelを採用する。Client状態は下記のGENERATING_AUTOINDEXを採用する。Client.hppには値メンバーの完全な型定義としてAutoindexTask.hppをincludeする。
 
-コピー禁止は下記の2026-11-20合意に従う。初期状態とcancel契約も合意済み。具体的な初期資源値、CGI子専用解放、期限と異常経路への組み込みは後続の設計で具体化する。表示/並び順/上限/失敗分類はHTTP-27〜32に従う。
+コピー禁止は下記の2026-11-20合意に従う。初期状態とcancel契約も合意済み。具体的な初期資源値は実装時に定める。CGI子専用解放と異常経路は[AI-01〜04](#autoindex-abnormal)、期限は下記の2026-11-20合意に従う。表示/並び順/上限/失敗分類はHTTP-27〜32に従う。
 
 <a id="autoindex-route-api"></a>
 
@@ -446,7 +446,7 @@ closedirを呼ぶ前にDIR*をタスクの所有状態から外してNULLへ戻�
 
 closedir失敗はFAILEDとし、取得済み項目一覧など不要な保持データを破棄して、呼び出し側が500応答を共通送信準備へ渡す。ソート・HTML生成へ進まず、同じDIR*へのclosedirを再試行しない。後続の回収・キャンセル・破棄でも二重closedirを防ぐ。生成途中の一覧を成功応答へ渡さない。
 
-キャンセル時の回収は下記のcancelを採用する。列挙途中の失敗/上限超過時の回収順序とCGI子専用解放の詳細は後続設計で具体化する。完了条件は全列挙・closedir・ソート・HTML生成の成功とする。
+キャンセル時の回収は下記のcancelを採用する。列挙途中の失敗/上限超過時の回収順序は下記の通常の生成失敗時の回収、CGI子専用解放は[AI-01](#autoindex-abnormal)に従う。完了条件は全列挙・closedir・ソート・HTML生成の成功とする。
 
 <a id="autoindex-enumeration-budget"></a>
 
@@ -534,7 +534,7 @@ void cancel();
 
 cancelは資源回収を担当し、HTTP応答を生成しない。デストラクターも同じ回収処理を使い、例外を外へ出さない。cancelの繰り返しと続く破棄で二重closedirを防ぐ。ディレクトリ内のファイルの削除や変更は行わない。
 
-内部状態は下記のPhaseを採用する。startの状態別契約は下記で合意済み。stepの状態別契約も下記で合意済み。通常の生成失敗は下記の回収後にFAILEDを返す。closedir失敗時のログ方針、例外と期限/切断/CGI子専用経路への具体的な組み込みは後続の設計で定める。
+内部状態は下記のPhaseを採用する。startの状態別契約は下記で合意済み。stepの状態別契約も下記で合意済み。通常の生成失敗は下記の回収後にFAILEDを返す。closedir失敗時のログ方針・例外・切断・SIGINT・CGI子専用経路は[AI-01〜04](#autoindex-abnormal)、期限は下記の2026-11-20合意に従う。
 
 <a id="autoindex-phase"></a>
 
@@ -600,7 +600,7 @@ ENUMERATING/SORTING/BUILDINGで通常の生成失敗を検出した場合、step
 
 Clientはこの結果を受けてmakeError(500)を共通送信準備へ渡す。回収中のclosedir失敗でも元の生成失敗に対応する500を維持する。後続のstepはERRORのままFAILEDを返し、cancel/破棄でも回収済み資源を重ねて処理しない。
 
-cancelはIDLEへ戻す契約であり、生成失敗の結果を返す際はERRORとする。共通化する内部回収処理の具体形、closedir失敗時のログ方針と例外時の回収は後続の設計で定める。std::bad_allocは既存の接続終了方針に従い、通常のFAILEDへ変換しない。
+cancelはIDLEへ戻す契約であり、生成失敗の結果を返す際はERRORとする。内部回収処理の共通化・closedir失敗時のログ方針・例外時の回収は[AI-02・03](#autoindex-abnormal)に従う。std::bad_allocは既存の接続終了方針に従い、通常のFAILEDへ変換しない。
 
 <a id="autoindex-start-failure"></a>
 
@@ -612,7 +612,7 @@ IDLEからのstartが通常の開始失敗となった場合、取得済みDIR*�
 
 入力のAutoindexRequestは全フィールドを維持する。ERRORとなったタスクはcancelでIDLEへ戻してから再利用する。IDLE以外でstartが500を返す場合は、既存の再呼び出し拒否の契約で状態と資源を維持する。
 
-std::bad_allocは通常の開始失敗コードへ変換せず、既存の接続終了方針に従う。回収処理の具体的な共通化、closedir失敗時のログ方針と例外時の解放手順は後続の設計で具体化する。
+std::bad_allocは通常の開始失敗コードへ変換せず、既存の接続終了方針に従う。回収処理の共通化・closedir失敗時のログ方針・例外時の解放は[AI-02・03](#autoindex-abnormal)に従う。
 
 <a id="autoindex-noncopyable"></a>
 
@@ -644,7 +644,7 @@ ClientのStateにGENERATING_AUTOINDEXを追加する。
 
 成功応答は既存の共通送信準備を経てWRITING_RESPONSEへ進む。エラー応答も共通経路で扱い、設定されたerror_pageを読む場合は既存のREADING_FILEへ進む。Routerの再実行や一覧生成の再開始を行わない。
 
-ClientのGENERATING_AUTOINDEXは一覧生成タスクの待機を表し、列挙/ソート/HTML生成の段階はAutoindexTaskのPhaseで管理する。期限とEventLoopの進行順序は下記の共通規則に従う。切断/SIGINT/例外時の具体的な回収経路、COMPLETED後のtakeBodyが契約に反してfalseだった場合の扱いは次に具体化する。
+ClientのGENERATING_AUTOINDEXは一覧生成タスクの待機を表し、列挙/ソート/HTML生成の段階はAutoindexTaskのPhaseで管理する。期限とEventLoopの進行順序は下記の共通規則に従う。切断は[DC-01〜04](#file-task-disconnect)、SIGINT・例外・COMPLETED後のtakeBodyが契約に反してfalseだった場合は[AI-01〜04](#autoindex-abnormal)に従う(2026-12-11合意)。
 
 <a id="autoindex-loop-timeout"></a>
 
@@ -672,7 +672,7 @@ DONEでは完成HTML本文と本文未取得を表す状態を保持し、takeBo
 
 空/1項目/大量項目でも同じ完了処理を適用する。完成本文の8 MiB上限、表示/リンク/並び順を維持し、応答生成/送信中に不要な名前一覧やソート領域を残さない。大量項目の保持データ解放にかかる時間も含めて、最後のstepの処理時間と並行GET/CGIの応答、ピークメモリと完了後の回収量を測定する。
 
-解放経路でのstd::bad_allocは既存の接続終了方針に従う。具体的なコンテナと解放処理、例外捕捉/回収への組み込みは後続の内部設計で具体化する。
+解放経路でのstd::bad_allocは既存の接続終了方針に従う。解放処理は[AI-03](#autoindex-abnormal)、例外捕捉は[EX-01〜04](#exception-containment)に従う。具体的なコンテナは下記の合意に従う。
 
 <a id="autoindex-name-container"></a>
 
@@ -812,6 +812,33 @@ HTTP-51〜58は応答生成の正本。HTTP-56のDate省略は見直し得る暫
 EventLoopはaccept直後、Clientの生成とpollへの登録より前にgetsocknameで接続先のローカルIPv4とポートを取得する。成功したら取得値とacceptで得た接続元IPv4をConnectionInfoに入れてClientを登録する。Routerは有効なConnectionInfoを受け取る。
 
 getsocknameが失敗したら、EventLoopが新規接続のfdを一度だけcloseする。Clientの生成、poll登録、要求解析、HTTP応答の生成は行わず、既存の接続と待ち受けの処理を続ける。この分岐はacceptした接続の情報取得に適用する(C-28・CGI-35・37・93)。
+
+<a id="accept-procedure"></a>
+
+### acceptの手順と失敗処理(2026-12-11合意)
+
+| ID | 項目 | 決定 |
+|---|---|---|
+| AC-01 | acceptの回数 | 各listen fdにつき、POLLINが通知された周に1回だけacceptする。ループで連続してacceptしない。キューに残った接続は次の周のPOLLINで受け付ける |
+| AC-02 | 非ブロッキング設定 | listenソケットとacceptしたソケットの両方に`fcntl(fd, F_SETFL, O_NONBLOCK)`を設定する。失敗時はFD_CLOEXECと同じく、listen側なら起動失敗、接続側ならそのfdだけを一度closeする(CGI-116/134) |
+| AC-03 | accept成功後の処理順 | (1) getsockname(C-28) → (2) O_NONBLOCK・FD_CLOEXECの設定 → (3) pollfdsの`reserve`(EX-03) → (4) Clientの生成・登録と受信期限の起点の記録(HTTP-68)。(1)〜(3)の失敗、または(4)の`bad_alloc`では新規fdを一度だけcloseし、固定文字列のログを残して既存の処理を続ける。HTTP応答は返さない |
+| AC-04 | acceptの失敗 | 失敗の原因をerrnoで区別しない。固定文字列でログを出し、失敗したlisten fdを100 msだけpollの対象から外してから戻す。listen fdごとに再開時刻を持ち、各周の共通の現在時刻(HTTP-70)で判定する。計時に失敗した場合は対象から外さず、次の周で再試行する。ログは連続する失敗の初回だけ出す |
+| AC-05 | backlog | `listen(fd, SOMAXCONN)`とし、上限はカーネルの`somaxconn`による切り詰めに任せる |
+
+根拠: 課題PDFは、listenを含む全I/Oを単一pollで扱い、準備通知のないソケットI/Oを0点とし、read/write後のerrnoによる分岐を禁止する。1回のPOLLINで複数回acceptすると2回目以降は準備確認のない呼び出しとなり、キューが空かどうかをerrnoなしでは判定できないため、AC-01とする。poll後でもacceptまでに接続がキューから消え得るため、listenソケットを非ブロッキングにする。Linuxではacceptした接続はO_NONBLOCKを継承しない([accept(2)](https://man7.org/linux/man-pages/man2/accept.2.html))。acceptは課題PDFのerrno禁止の対象(read/write)ではないが、評価で疑われないよう原因で分岐しない。fd枯渇時は接続がキューに残ってlisten fdがPOLLINのままとなり空回りするため、AC-04の一時停止で防ぐ。待たされた接続はbacklogに残り、溢れた場合もクライアントのTCPがSYNを再送する。backlogは`somaxconn`(Linux 5.4以降の既定4096)を超えると切り詰められる([listen(2)](https://man7.org/linux/man-pages/man2/listen.2.html))。nginxのLinuxでの既定は511([nginx listen](https://nginx.org/en/docs/http/ngx_http_core_module.html#listen))。実装・試験は未完了。
+
+<a id="poll-failure"></a>
+
+### poll自体の失敗処理とSIGINTの確認(2026-12-11合意)
+
+| ID | 項目 | 決定 |
+|---|---|---|
+| PL-01 | -1の判定 | pollが-1を返したら、errnoを見ずにSIGINTのフラグで判定する。フラグが立っていればCGI-118の終了処理へ進み、立っていなければ一時的な失敗(PL-02)として扱う |
+| PL-02 | 一時的な失敗の周 | reventsを読まず、イベント0件の周として扱う。期限確認・ファイルタスクの進行・周末削除は通常どおり行う。固定文字列のログを連続失敗の初回だけ出す。失敗回数によるサーバーの終了は行わない |
+| PL-03 | SIGINTの確認時期 | フラグは各周の先頭と、poll復帰直後(成功・失敗を問わず)に確認する。確認後poll開始前にSIGINTが届いた場合の遅れは、最大待ち時間100 ms(HTTP-70)の範囲として受け入れる |
+| PL-04 | 2回目のSIGINT | 終了処理中に再度SIGINTを受けても、フラグが立つだけで追加の動作はしない。CGI-118の終了処理はCGIの停止・回収で有限時間で終わるため、強制終了の経路は設けない |
+
+根拠: 課題PDFは単一poll・無期限ハング禁止・常時応答可能を求め、errno禁止はread/write後の規定である。pollの失敗原因はEINTR・ENOMEM・EFAULT・EINVAL([poll(2)](https://man7.org/linux/man-pages/man2/poll.2.html))で、EFAULTは誤り、EINVALは監視fd数が開いているfd数を超えないため設計上起きず、ENOMEMは一時的である。pollはハンドラーを持つシグナルで割り込まれると`SA_RESTART`にかかわらずEINTRで失敗する([signal(7)](https://man7.org/linux/man-pages/man7/signal.7.html))。ハンドラーを持つシグナルはSIGINTだけなので、フラグでSIGINTによる割り込みを判定できる。ハンドラーではフラグ設定だけを行う([signal-safety(7)](https://man7.org/linux/man-pages/man7/signal-safety.7.html))。確認とpollの間の競合を防ぐ`ppoll`は許可関数にない。sleep系の関数も許可関数にないため、失敗時に待って再試行する方式はとらない。実装・試験は未完了。
 
 <a id="http-network-boundary"></a>
 
@@ -982,7 +1009,7 @@ Phase phase_;
 
 Phaseは外部へ公開しない。呼び出し側にはboolまたはStepResultを返す。DONEは公開結果COMPLETED、ERRORは公開結果FAILEDに対応するが、IDLE/TAKENでのstepも状態を変えずFAILEDを返すため、戻り値をそのまま内部状態へ代入しない。cancelはどのPhaseからもIDLEへ戻す。独立した中止済み状態や完了/失敗/取得済みのboolを追加しない。
 
-std::bad_allocはfalse/FAILEDへ変換せず、接続の資源を回収してcloseする。具体的な捕捉位置と、切断・期限超過・SIGINT・CGI子専用解放の各経路からcancelへつなぐ手順は未決定。
+std::bad_allocはfalse/FAILEDへ変換せず、接続の資源を回収してcloseする。捕捉位置と回収経路は[例外の捕捉位置と異常時の回収](#exception-containment)(2026-12-11合意)に従う。CGI子専用解放からcancelへつなぐ手順は既存のcleanupInChild経路で扱う。
 
 
 <a id="error-page-prepare"></a>
@@ -1154,14 +1181,14 @@ bad_alloc後にresetで200/OKへ戻して復旧する処理や、reset失敗時�
 
 | 対象 | 次に具体化する内容 |
 |---|---|
-| Client | error_page読み取り時と例外・切断・期限超過・SIGINT時の遷移/後始末。FileReadTaskの値メンバー保持、Clientのコピー禁止、READING_FILEと静的ファイル読み取りの基本遷移は合意済み |
-| FileReadTask | bad_allocの具体的な捕捉位置と資源回収経路、切断・期限超過・SIGINT・CGI子専用解放への組み込み。bad_allocでその接続を閉じる方針は合意済み。通常の開始失敗時の後始末とERRORへの遷移、4操作の宣言と状態別の呼び出し契約、privateなPhase(IDLE/READING/DONE/ERROR/TAKEN)、StepResultの3種類と結果の意味、本文の一度だけのswapによる引き渡し、cancelの再呼び出し安全性と未開始への復帰、cancelを挟む再利用、closeを再試行しない解放、デストラクターで同じ解放処理を使う方針、未開始時のfd=-1/空本文、コピー禁止は合意済み |
+| Client | error_page読み取りの異常時の遷移は合意済み(失敗・期限超過は内蔵HTML、計時失敗・例外・切断はCLOSING。[EX-01〜04](#exception-containment)、[DC-01〜04](#file-task-disconnect))。FileReadTaskの値メンバー保持、Clientのコピー禁止、READING_FILEと静的ファイル読み取りの基本遷移は合意済み |
+| FileReadTask | bad_allocの捕捉位置と回収経路は2026-12-11に[EX-01〜04](#exception-containment)で合意済み(CGI子専用解放は既存のcleanupInChild経路)。bad_allocでその接続を閉じる方針も合意済み。通常の開始失敗時の後始末とERRORへの遷移、4操作の宣言と状態別の呼び出し契約、privateなPhase(IDLE/READING/DONE/ERROR/TAKEN)、StepResultの3種類と結果の意味、本文の一度だけのswapによる引き渡し、cancelの再呼び出し安全性と未開始への復帰、cancelを挟む再利用、closeを再試行しない解放、デストラクターで同じ解放処理を使う方針、未開始時のfd=-1/空本文、コピー禁止は合意済み |
 | EventLoop | 2026-11-18に進行可能なファイルタスクがある間のpoll待ち時間0を採用。各タスクを各周最大1回進める。poll復帰後はソケット/CGIイベントを先に処理し、その後に生存中の接続のファイルタスクを期限確認付きで進める。ソケットのPOLLOUTでファイル読み取りを駆動しない |
 | 読み取りの期限 | 2026-11-17に進行で延長しない固定期限方式を採用。起点は各タスクのstart直前。2026-11-18に60秒を採用案とした。静的読み取りの期限超過はcancel後に500を共通送信準備へ渡す。詳細は下記のファイル処理の期限方式を参照する |
 | error_page | 計時失敗等の異常時の詳細遷移。bad_alloc時の接続終了は合意済み。送信中の本文はpendingResponse_に保持し、完了または打ち切り時に回収する。prepareResponse/beginWritingResponseの宣言/処理順序、pendingResponse_の値メンバー保持、FileReadPurposeの2用途、makeError/prepareErrorPage/finishErrorPageの役割/宣言/動作は合意済み。通常の読み取り失敗時に元コードを保持して内蔵HTMLへ戻す規則と、メモリ不足の接続終了は区別する |
 | fd継承 | 2026-11-18にopen直後のF_SETFD/FD_CLOEXEC設定と、設定失敗時の回収を採用。CGI子の起動失敗時は複製fdとメモリを解放する。保存途中ファイルを子側から削除しないFileWriteTask::cleanupInChild()を2026-11-19に採用。呼び出し口はClient::cleanupInChild()を2026-11-19に採用 |
 
-アップロード保存は次節の2026-11-16合意で分割する。autoindexは2026-11-19に列挙/ソート/HTML生成の段階分割を採用し、Client所有のAutoindexTaskを採用し、API/処理量などを次に具体化する。大きい本文のserializeの分割と資源量も今後の設計対象である。
+アップロード保存は次節の2026-11-16合意で分割する。autoindexは2026-11-19に列挙/ソート/HTML生成の段階分割を採用し、Client所有のAutoindexTaskを採用し、API/処理量などを次に具体化する。大きい本文のserializeは、2026-11-21〜23合意のヘッダー/本文の分離送信(本文をpendingResponse_に保持して参照送信し、ヘッダーだけを生成する)で本文コピーが解消済みとして2026-12-11に閉じた([WF-04](#file-write-abnormal))。本文全量の保持はHTTP-72の採用案に従う。
 
 #### 効果と限界
 
@@ -1181,7 +1208,7 @@ bad_alloc後にresetで200/OKへ戻して復旧する処理や、reset失敗時�
 - 共有宣言の正本は[03](reports/03_config_cgi_upload.md#cgi-api)。routeの末尾にFileWriteRequest& writeを追加し、handlePostにも同じ出力を追加する。GET/DELETEには書き込み指示を追加しない。戻り値に対応する出力だけが有効であり、CGI用の型とプロセス側APIは維持する。
 - 分割は個々のopen/write/closeのディスク待ちを非同期化しない。大きいアップロードと小さいGET/CGIを並行させ、期限確認と他接続が進むことを実環境で検証する。multipart全体検証や本文のコピーにかかる時間・全量保持のメモリも残る。
 
-本文のswapによる引き渡しと、引き渡し後にタスクが本文を所有することは合意済み。開始成功時だけ本文を移し、開始失敗時は指示側へ残す契約も合意済み。進行APIは下記のstepを採用した。保存名の結果取得APIも下記で合意済み。キャンセルと破棄時の方針も下記で合意済み。内部状態はPhaseの5種類を採用した。startの状態別の呼び出し契約も合意済み。stepの状態別の呼び出し契約も合意済み。通常の開始失敗時の保持情報の解放も下記で合意済み。コピー禁止も2026-11-17に合意済み。ClientのWRITING_FILEと基本遷移も2026-11-17に合意済み。ファイル読み書きの固定期限方式も2026-11-17に合意済み。2026-11-18に期限を各60秒の採用案とした。静的読み取り/保存の期限超過は回収後500とすることも合意済み。poll待ち時間0の方針も2026-11-18に合意済み。ソケット/CGIイベントを先に処理する順序も合意済み。新規タスクのstepを次の周から行うことも合意済み。Clientの本体削除を周末まで遅らせる方針も合意済み。今周開始フラグによるstep対象管理も2026-11-19に合意済み。全体の期限確認をpoll復帰後・イベント前に置くことも2026-11-19に合意済み。未決定なのは、周末除去の具体形、Client::cleanupInChild()採用後の解放実装と異常時の回収である。これらを実装済み・設計完了とは扱わない。
+本文のswapによる引き渡しと、引き渡し後にタスクが本文を所有することは合意済み。開始成功時だけ本文を移し、開始失敗時は指示側へ残す契約も合意済み。進行APIは下記のstepを採用した。保存名の結果取得APIも下記で合意済み。キャンセルと破棄時の方針も下記で合意済み。内部状態はPhaseの5種類を採用した。startの状態別の呼び出し契約も合意済み。stepの状態別の呼び出し契約も合意済み。通常の開始失敗時の保持情報の解放も下記で合意済み。コピー禁止も2026-11-17に合意済み。ClientのWRITING_FILEと基本遷移も2026-11-17に合意済み。ファイル読み書きの固定期限方式も2026-11-17に合意済み。2026-11-18に期限を各60秒の採用案とした。静的読み取り/保存の期限超過は回収後500とすることも合意済み。poll待ち時間0の方針も2026-11-18に合意済み。ソケット/CGIイベントを先に処理する順序も合意済み。新規タスクのstepを次の周から行うことも合意済み。Clientの本体削除を周末まで遅らせる方針も合意済み。今周開始フラグによるstep対象管理も2026-11-19に合意済み。全体の期限確認をpoll復帰後・イベント前に置くことも2026-11-19に合意済み。異常時の回収は2026-12-11にEX・DC・WF・AIで合意済み。未決定なのは、周末除去の具体形とClient::cleanupInChild()採用後の解放実装で、実装時に定める。これらを実装済み・設計完了とは扱わない。
 
 <a id="file-write-start"></a>
 
@@ -1195,7 +1222,7 @@ int start(FileWriteRequest& request);
 
 保存先パス・保存名をタスク自身の値として保持し、既存の新規作成条件でopenする。その両方に成功してから、指示のbodyをタスク所有の空の文字列へswapで移して書き込み位置を0にする。開始失敗時は本文を移さず、request.bodyを変更しない。開始成功後は一時的なFileWriteRequestを破棄でき、タスクはそのパス・名前・本文への参照やポインターを残さない。
 
-戻り値0は保存開始の準備完了だけを表し、writeや全量保存・closeの成功を表さない。空本文も保存完了は後続の進行処理で確認する。std::bad_allocは通常の開始失敗コードへ変換せず、既存の接続終了方針に従う。startの状態別の呼び出し契約は下記に従う。通常の開始失敗でERRORへ進む方針は合意済み。通常の開始失敗時の解放は下記に従う。例外時の具体的な回収手順は別途定める。
+戻り値0は保存開始の準備完了だけを表し、writeや全量保存・closeの成功を表さない。空本文も保存完了は後続の進行処理で確認する。std::bad_allocは通常の開始失敗コードへ変換せず、既存の接続終了方針に従う。startの状態別の呼び出し契約は下記に従う。通常の開始失敗でERRORへ進む方針は合意済み。通常の開始失敗時の解放は下記に従う。例外時の回収は[EX-01〜04](#exception-containment)とcancelの契約に従う。
 
 <a id="file-write-step"></a>
 
@@ -1266,7 +1293,7 @@ void cancel();
 
 本文・パス・保存名などの保持データを解放し、書き込み位置を含むタスクの状態を未開始へ戻す。どの状態でも繰り返し呼べ、二重close・二重削除を起こさない。cancel後は保存名を取得できず、takeFilenameは出力不変でfalseを返す。取得済みで呼び出し側が所有する保存名は変更しない。
 
-デストラクターも同じ後始末を行い、例外を外へ出さない。cancelと破棄時の解放・削除の具体的な例外対策と、Client/EventLoopの切断・期限超過・SIGINT・CGI子専用解放への組み込みは、後続の状態/異常経路の設計で具体化する。
+デストラクターも同じ後始末を行い、例外を外へ出さない。cancelと破棄時のログの例外対策は[WF-03](#file-write-abnormal)、切断は[DC-01〜04](#file-task-disconnect)、例外は[EX-01〜04](#exception-containment)、SIGINTは[WF-01](#file-write-abnormal)、CGI子専用解放は既存のcleanupInChildに従う(2026-12-11合意)。
 
 <a id="file-write-phase"></a>
 
@@ -1319,7 +1346,7 @@ IDLEからのstartが通常の開始失敗となった場合、タスクが保�
 
 入力のFileWriteRequestはパス・保存名・本文を含めて維持する。開始成功時だけ本文をswapする既存の順序に従う。今回新規作成した途中ファイルがあれば既存の後始末契約を適用し、作成していない既存対象を保護する。後始末に必要なパスは削除試行と失敗時のログ記録を終えてから解放する。
 
-ERRORになったタスクの再利用はcancelでIDLEへ戻してから行う。WRITING/DONE/ERROR/TAKENでstartが500を返す場合は、既存の状態維持契約を適用する。std::bad_allocは既存の接続終了方針に従い、例外時の具体的な資源回収経路は別途定める。
+ERRORになったタスクの再利用はcancelでIDLEへ戻してから行う。WRITING/DONE/ERROR/TAKENでstartが500を返す場合は、既存の状態維持契約を適用する。std::bad_allocは既存の接続終了方針に従い、例外時の回収は[EX-01〜04](#exception-containment)に従う。
 
 <a id="file-write-noncopyable"></a>
 
@@ -1349,7 +1376,7 @@ ClientのStateにWRITING_FILEを追加する。
 | WRITING_FILEでCOMPLETED | takeFilenameで保存名を取得し、makeUploadSuccessの戻り値をprepareResponseへ渡す |
 | WRITING_FILEでFAILED | タスク側で後始末済みの結果を受け、makeError(500)の戻り値をprepareResponseへ渡す |
 
-成功応答は既存の共通送信準備を経てWRITING_RESPONSEへ進む。エラー応答も共通送信準備を使い、error_page設定があれば既存のREADING_FILE経路へ進む。保存完了後はRouterを再実行せず、保存処理の再開もしない。切断・期限超過・SIGINT・例外時の詳細な遷移と回収、COMPLETED後のtakeFilenameが契約に反してfalseだった場合の扱いは後続の異常経路設計で具体化する。
+成功応答は既存の共通送信準備を経てWRITING_RESPONSEへ進む。エラー応答も共通送信準備を使い、error_page設定があれば既存のREADING_FILE経路へ進む。保存完了後はRouterを再実行せず、保存処理の再開もしない。切断は[DC-01〜04](#file-task-disconnect)、例外は[EX-01〜04](#exception-containment)に従う(2026-12-11合意)。期限超過は下記の回収後500、SIGINTと、COMPLETED後のtakeFilenameが契約に反してfalseだった場合は[WF-01・02](#file-write-abnormal)に従う。
 
 <a id="file-write-step-failure"></a>
 
@@ -1364,7 +1391,7 @@ WRITING中のwriteが0・負値を返した場合、または最後のcloseが�
 
 通常の失敗結果を受けたClientはmakeError(500)から共通送信準備へ進む。後続のstep/cancel/破棄は回収済み資源を再びclose・削除しない。ERRORからのstepは状態を維持してFAILEDを返す。IDLE/TAKENでstepがFAILEDを返す場合は、それぞれの状態維持契約を適用する。
 
-削除失敗時のファイルはディスク上に残り得るため、失敗ログで対象を確認できるようにする。ログ記録や解放経路での例外の具体的な処理は、既存のbad_alloc時の接続終了とデストラクターの例外非送出の方針に沿って後続の異常経路設計で定める。
+削除失敗時のファイルはディスク上に残り得るため、失敗ログで対象を確認できるようにする。ログ記録や解放経路での例外は[WF-03](#file-write-abnormal)に従い、ログが失敗しても回収を続ける。
 
 <a id="file-write-success-release"></a>
 
@@ -1386,7 +1413,7 @@ FILE_WRITE_REQUIREDの処理でFileWriteTask::startが0を返し、保存本文�
 
 開始失敗時は既存の契約に従ってFileWriteRequestを保持し、通常のエラー応答経路へ進む。本決定の解放タイミングはアップロード保存の開始成功時に適用する。CGIなど他の処理経路の要求本文の解放時期は個別に扱う。multipart抽出時からタスク開始までの本文の重複保持は引き続きピークメモリの測定対象とする。
 
-要求本文の解放中にstd::bad_allocが発生した場合は既存の接続終了方針に従い、開始済みタスクの後始末にはcancelの契約を適用する。例外捕捉と呼び出し順序の具体的な組み込みは異常経路設計で定める。
+要求本文の解放中にstd::bad_allocが発生した場合は既存の接続終了方針に従い、開始済みタスクの後始末にはcancelの契約を適用する。例外捕捉は[EX-01〜04](#exception-containment)に従う。
 
 <a id="request-release-body-api"></a>
 
@@ -1425,7 +1452,7 @@ error_pageを読み取る際は、元の静的ファイル読み取り・アッ�
 
 error_pageの読み取りが期限に達した場合は、タスクをcancelしてfdと部分本文を解放し、保持中の元応答にfinishErrorPage(false, body)を適用する。元のステータス・説明文・保持対象ヘッダーを維持した内蔵HTMLで本文を確定し、beginWritingResponseへ進む。読み取り失敗時も既存の同じ内蔵HTML生成経路を使う。
 
-この遷移でerror_pageの再選択や読み取りの再開始を行わず、送信準備へ進む。bad_alloc時は既存の接続終了方針に従う。error_pageも60秒を採用案とする。計時失敗は下記の回収/接続終了に従う。切断時の詳細とEventLoopでの期限確認順序は後続の設計で定める。元のファイル処理とerror_pageを順に行う接続では、それぞれの期限に加えて送信期限が適用されるため、接続全体の所要時間を受入試験で確認する。
+この遷移でerror_pageの再選択や読み取りの再開始を行わず、送信準備へ進む。bad_alloc時は既存の接続終了方針に従う。error_pageも60秒を採用案とする。計時失敗は下記の回収/接続終了に従う。切断時は[DC-01〜04](#file-task-disconnect)(2026-12-11合意)に従う。EventLoopでの期限確認順序は下記の全体期限確認の契約に従う。元のファイル処理とerror_pageを順に行う接続では、それぞれの期限に加えて送信期限が適用されるため、接続全体の所要時間を受入試験で確認する。
 
 <a id="file-task-timeout-response"></a>
 
@@ -1463,7 +1490,7 @@ Clientはstart直前の開始時刻を基準に、start成功後すぐに時刻�
 
 期限内なら既存の開始成功経路へ進む。アップロードの元のHttpRequest本文の解放は、start成功後に行う既存の契約を維持し、期限内の保存ではstepを進める前に済ませる。開始成功直後に期限超過となった場合はタスクを回収してエラー応答経路へ進む。
 
-start自体が失敗した場合は、復帰時の期限超過にかかわらず既存の開始失敗経路を使う。静的読み取りは500、保存はstartが返したHTTPコードを共通送信準備へ渡し、error_pageは元の応答を保持した内蔵HTMLで確定する。計時失敗は下記の回収/接続終了に従う。メモリ確保失敗時の具体的な回収経路は後続の異常経路設計で定める。
+start自体が失敗した場合は、復帰時の期限超過にかかわらず既存の開始失敗経路を使う。静的読み取りは500、保存はstartが返したHTTPコードを共通送信準備へ渡し、error_pageは元の応答を保持した内蔵HTMLで確定する。計時失敗は下記の回収/接続終了に従う。メモリ確保失敗時の回収は[EX-01〜04](#exception-containment)に従う。
 
 <a id="file-task-poll-timeout"></a>
 
@@ -1510,6 +1537,64 @@ Client本体のdeleteと管理コンテナからの除去は、そのEventLoop�
 同じClientの終了処理が再度呼ばれても、資源の二重close・二重削除を起こさない。保存成功済みのファイルはcancelの既存契約で保護する。終了処理で外したCGIの関連付けを通じて古いClientへ結果を返さない。Clientのデストラクターは既存の再呼び出し安全な資源解放を行い、すでに回収した資源を重ねて処理しない。
 
 現在のpoll結果に残る古い通知は、管理オブジェクトと現fdの有効性を確認する既存の規則で扱う。走査対象を作る具体的な方法と周末の除去手順は、各段階で有効なClientへの参照を維持するよう内部設計で具体化する。
+
+<a id="exception-containment"></a>
+
+### 例外の捕捉位置と異常時の回収(2026-12-11合意)
+
+課題の「メモリ不足でもクラッシュ・予期しない終了をしない」要件を守るため、例外はその接続の範囲で捕捉し、サーバー全体は継続する。切断・期限超過・計時失敗・SIGINTの回収は上記の`CLOSING`と周末削除へ集約済みで、本節は例外をその経路へ入れる方法を定める。
+
+| ID | 項目 | 決定 |
+|---|---|---|
+| EX-01 | 捕捉の単位 | EventLoopの各処理単位(listenイベント、Clientイベント、CGIイベント、期限確認、ファイルタスクのstep)をtry/catchで囲む。捕捉したら対象のClientをCLOSINGにして次の処理へ進む。`main`だけでの捕捉や、1周全体を囲む方式は採用しない。重複を避けるため、捕捉処理は1つのヘルパー関数にまとめる |
+| EX-02 | 回収処理の契約 | 例外時の回収(close、cancel、関連付け解除、CGIの停止指示)は、メモリを確保せず、例外を投げず、再呼び出しで二重closeしない。捕捉節でのログは固定文字列(リテラル)のみとし、文字列を組み立てない |
+| EX-03 | pollfdsの確保 | 毎周再構築は維持する。容量は上限`listen数 + Client数 + 2×CGIプロセス数`を、増加後の数で、Clientの確定・CGI起動の前に`reserve`する。余裕分は設けない。失敗時は受け付けた新規接続のfdだけを閉じる。CGI起動時の失敗は既存の失敗経路へ進む。再構築自体は容量内の追加のみで、確保しない |
+| EX-04 | 捕捉する型 | `std::exception`(`bad_alloc`・`length_error`などを含む)を捕捉してその接続を閉じる。最外周にも保険として`catch(...)`を1か所置き、同様に処理する。握りつぶさず、固定文字列のログを残す |
+
+根拠(EX): 課題PDFの必須要件(クラッシュ禁止)。`std::bad_alloc`は動的確保の失敗時に`operator new`が投げる。Linuxは既定でオーバーコミットするため、実際に捕捉できるのは確保の失敗が例外として現れる場合(`ulimit -v`など)に限られ、OOM killerの`SIGKILL`は捕捉できない([malloc(3)](https://man7.org/linux/man-pages/man3/malloc.3.html)、[overcommit-accounting](https://www.kernel.org/doc/html/latest/mm/overcommit-accounting.html))。C++98では`reserve`後、サイズが指定を超えるまで再確保が起きない(ISO/IEC 14882:1998 [lib.vector.capacity])。実装・試験は未完了。上限を設けた環境での確保失敗の再現試験で確認する。
+
+<a id="file-task-disconnect"></a>
+
+### ファイル処理中のクライアント切断(2026-12-11合意)
+
+READING_FILE(静的ファイル・error_page)・WRITING_FILE・GENERATING_AUTOINDEXのクライアントソケットには、WAITING_CGIのCGI-113/114と同じ規則を適用する。要求完成後の待ち状態を1つの規則で扱う。
+
+| ID | 項目 | 決定 |
+|---|---|---|
+| DC-01 | 監視と追加受信 | 受信EOFを記録するまでPOLLINを監視する。POLLIN時は既存の固定バッファで、各周最大1回・最大8 KiB(HTTP-65)のrecvを行い、読み捨てる。次の要求として蓄積・解析しない。合計の読み捨て量に上限は設けず、ファイル処理期限と送信期限で打ち切る |
+| DC-02 | 受信EOF | recv=0は半閉鎖として受信EOFを記録し、POLLIN監視を外して処理を続ける(HTTP-66)。EOFだけで切断と判断しない |
+| DC-03 | 切断・異常 | POLLHUP・POLLERR・POLLNVAL・recvの負値で接続が使えないと判断し、CLOSINGへ進む。進行中のタスクをcancelし、周末削除の既存経路で回収する。追加の応答生成やerror_page読み取りは開始しない。errnoで分岐しない |
+| DC-04 | 保存中の切断 | WRITING_FILE中もDC-03に従う。FileWriteTaskの既存のcancel契約で、今回新規作成した途中ファイルを削除する。保存とcloseに成功済みのファイルは保護する。受信済みの本文で保存を完了させる特例は設けない |
+
+根拠(DC): 課題PDFの必須要件(クライアント切断の適切な処理、無期限ハング禁止、単一poll)。要求完成後の追加データを読み捨てるのは、未読データを残したcloseでRSTが送られ得る([RFC 1122 §4.2.2.13](https://www.rfc-editor.org/rfc/rfc1122#page-87))ことと、受信バッファが満杯になってクライアントの送信が止まることを避けるため。[RFC 9112 §9.6](https://www.rfc-editor.org/rfc/rfc9112.html#section-9.6)の段階的な切断も同じ理由による。TCPの半閉鎖は[RFC 9293 §3.6](https://www.rfc-editor.org/rfc/rfc9293#section-3.6)に基づく。EOF後のソケットは読み取り可能と報告され続けるため、監視を外す。POLLHUP・POLLERR・POLLNVALは`events`に指定しなくても返る([poll(2)](https://man7.org/linux/man-pages/man2/poll.2.html))。Linuxでは、相手のFINだけならPOLLIN(recv=0)、RSTや双方向の終了ならPOLLERR/POLLHUPが返る(カーネル実装`tcp_poll`、POSIXの規定ではない)。保存中の切断は、非冪等な要求の結果を応答なしでクライアントが知り得ない点([RFC 9110 §9.2.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-9.2.2))でどちらの方式も許されるため、CGI-113との一貫性と資源の早期解放を優先した。実装・試験は未完了。
+
+<a id="file-write-abnormal"></a>
+
+### アップロード保存の残りの異常経路とserialize(2026-12-11合意)
+
+| ID | 項目 | 決定 |
+|---|---|---|
+| WF-01 | SIGINT時の保存中タスク | SIGINTは即時終了とし、既存のCGI-118どおりClientを閉じる。保存中のFileWriteTaskはcancelし、既存の契約で今回新規作成した途中ファイルを削除する。保存とcloseに成功済みのファイルは残す。保存の完了を待つ例外は設けない |
+| WF-02 | COMPLETED後のtakeFilename失敗 | 契約上起きない状態として、ERRORレベルのログを出し、makeError(500)から共通送信準備へ進む。保存済みのファイルは削除しない |
+| WF-03 | 回収処理内のログ | cancel・デストラクター・step内の失敗時回収で行うログ(削除失敗時のパス記録など)は`try { ... } catch (...) {}`で囲む。ログが失敗しても、close・削除・解放を最後まで続け、例外を外へ出さない。`std::remove(path.c_str())`自体は確保を伴わないため、そのまま使う |
+| WF-04 | 大きい本文のserialize | 2026-11-21〜23合意の分離送信(ヘッダーだけをserializeHeadersで生成し、本文はpendingResponse_に保持して参照送信する)で本文コピーは解消済みとし、残件を閉じる。本文全量の保持はHTTP-72の採用案に従う |
+
+根拠: SIGINTを即時終了とするのは、nginxのINT/TERMが即時終了(fast shutdown)、QUITが処理中の要求を終えてからの終了(graceful shutdown)と区別されている考え方に合わせたもの([nginx: Controlling nginx](https://nginx.org/en/docs/control.html))。500は想定外の状態を表す([RFC 9110 §15.6.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.6.1))。WF-03は[EX-02](#exception-containment)の回収処理の契約と、既存の削除失敗時のログ記録を両立させるため。実装・試験は未完了。
+
+<a id="autoindex-abnormal"></a>
+
+### AutoindexTaskの残りの異常経路(2026-12-11合意)
+
+切断は[DC-01〜04](#file-task-disconnect)、SIGINTは[WF-01](#file-write-abnormal)と同じ即時終了(cancel)、例外は[EX-01〜04](#exception-containment)、期限超過・計時失敗は2026-11-20合意に従う。本節は残りを定める。
+
+| ID | 項目 | 決定 |
+|---|---|---|
+| AI-01 | CGI子専用解放 | Client::cleanupInChild()からautoindexTask_.cancel()を呼ぶ。AutoindexTaskはディスクに副作用を持たないため、専用APIは設けない。AI-02によりcancelはログを出さないため、子でのログ禁止(CGI-123)に反しない |
+| AI-02 | closedir失敗時のログ | step内の通常の生成失敗の回収(500を返す経路)では、[WF-03](#file-write-abnormal)と同じく`try { ... } catch (...) {}`で囲み、固定文字列とパスのログを出す。cancel・デストラクターではログを出さない |
+| AI-03 | 回収処理の共通化 | DIR*を外してclosedirを一度だけ行い、各コンテナを空のものとの`swap`で解放し、位置を初期化する手順をprivate関数1つにまとめ、cancel・stepの失敗・startの失敗・デストラクターから使う。この関数はメモリを確保せず、例外を投げない([EX-02](#exception-containment))。関数名と細部は実装時に定める |
+| AI-04 | COMPLETED後のtakeBody失敗 | [WF-02](#file-write-abnormal)と同じく、契約違反としてERRORレベルのログを出し、makeError(500)から共通送信準備へ進む |
+
+根拠: closedirの失敗後に再度呼んではならず([closedir(3)](https://man7.org/linux/man-pages/man3/closedir.3.html))、Linuxのcloseはエラー時もfdを解放する([close(2)](https://man7.org/linux/man-pages/man2/close.2.html))。失敗を取り返す手段がなくディスクにも残らないため、cancelでは記録しない。exec成功時は開いているディレクトリストリームが新しいプロセスで閉じられる([POSIX exec](https://pubs.opengroup.org/onlinepubs/9799919799/functions/exec.html))ため、許可関数にない`dirfd`でFD_CLOEXECを設定しなくても、CGIへディレクトリは継承されない。C++98には`shrink_to_fit`がなく、`clear()`は確保済み領域を解放しないため`swap`を使う。実装・試験は未完了。
 
 <a id="file-task-clock-failure"></a>
 
@@ -1559,7 +1644,7 @@ EventLoop::cleanupInChildから子に複製された各Clientを破棄する前�
 void cleanupInChild();
 ```
 
-CGI起動失敗の子専用経路で、EventLoop::cleanupInChildが各Clientの本体を破棄する前に呼ぶ。Clientは所有するFileReadTaskにcancel、FileWriteTaskにcleanupInChildを呼び、複製されたファイルfdとタスクの保持データを解放する。保存タスクの通常のcancel/デストラクターが走る前に、子側の削除責任を外す。
+CGI起動失敗の子専用経路で、EventLoop::cleanupInChildが各Clientの本体を破棄する前に呼ぶ。Clientは所有するFileReadTaskにcancel、FileWriteTaskにcleanupInChild、AutoindexTaskにcancel([AI-01](#autoindex-abnormal)、2026-12-11追加)を呼び、複製されたファイルfdとタスクの保持データを解放する。保存タスクの通常のcancel/デストラクターが走る前に、子側の削除責任を外す。
 
 Clientが所有する複製クライアントfdも所有状態から外して一度だけcloseする。送信バッファ・要求・保持応答など、残るClient所有メモリは専用解放と続くClientの破棄で回収する。呼び出し後はCLOSINGとして、EventLoopの子専用経路がClientを破棄する。親の保存途中/成功済みファイルと親の接続・CGIを保護する。
 
