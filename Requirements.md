@@ -813,6 +813,20 @@ EventLoopはaccept直後、Clientの生成とpollへの登録より前にgetsock
 
 getsocknameが失敗したら、EventLoopが新規接続のfdを一度だけcloseする。Clientの生成、poll登録、要求解析、HTTP応答の生成は行わず、既存の接続と待ち受けの処理を続ける。この分岐はacceptした接続の情報取得に適用する(C-28・CGI-35・37・93)。
 
+<a id="accept-procedure"></a>
+
+### acceptの手順と失敗処理(2026-12-11合意)
+
+| ID | 項目 | 決定 |
+|---|---|---|
+| AC-01 | acceptの回数 | 各listen fdにつき、POLLINが通知された周に1回だけacceptする。ループで連続してacceptしない。キューに残った接続は次の周のPOLLINで受け付ける |
+| AC-02 | 非ブロッキング設定 | listenソケットとacceptしたソケットの両方に`fcntl(fd, F_SETFL, O_NONBLOCK)`を設定する。失敗時はFD_CLOEXECと同じく、listen側なら起動失敗、接続側ならそのfdだけを一度closeする(CGI-116/134) |
+| AC-03 | accept成功後の処理順 | (1) getsockname(C-28) → (2) O_NONBLOCK・FD_CLOEXECの設定 → (3) pollfdsの`reserve`(EX-03) → (4) Clientの生成・登録と受信期限の起点の記録(HTTP-68)。(1)〜(3)の失敗、または(4)の`bad_alloc`では新規fdを一度だけcloseし、固定文字列のログを残して既存の処理を続ける。HTTP応答は返さない |
+| AC-04 | acceptの失敗 | 失敗の原因をerrnoで区別しない。固定文字列でログを出し、失敗したlisten fdを100 msだけpollの対象から外してから戻す。listen fdごとに再開時刻を持ち、各周の共通の現在時刻(HTTP-70)で判定する。計時に失敗した場合は対象から外さず、次の周で再試行する。ログは連続する失敗の初回だけ出す |
+| AC-05 | backlog | `listen(fd, SOMAXCONN)`とし、上限はカーネルの`somaxconn`による切り詰めに任せる |
+
+根拠: 課題PDFは、listenを含む全I/Oを単一pollで扱い、準備通知のないソケットI/Oを0点とし、read/write後のerrnoによる分岐を禁止する。1回のPOLLINで複数回acceptすると2回目以降は準備確認のない呼び出しとなり、キューが空かどうかをerrnoなしでは判定できないため、AC-01とする。poll後でもacceptまでに接続がキューから消え得るため、listenソケットを非ブロッキングにする。Linuxではacceptした接続はO_NONBLOCKを継承しない([accept(2)](https://man7.org/linux/man-pages/man2/accept.2.html))。acceptは課題PDFのerrno禁止の対象(read/write)ではないが、評価で疑われないよう原因で分岐しない。fd枯渇時は接続がキューに残ってlisten fdがPOLLINのままとなり空回りするため、AC-04の一時停止で防ぐ。待たされた接続はbacklogに残り、溢れた場合もクライアントのTCPがSYNを再送する。backlogは`somaxconn`(Linux 5.4以降の既定4096)を超えると切り詰められる([listen(2)](https://man7.org/linux/man-pages/man2/listen.2.html))。nginxのLinuxでの既定は511([nginx listen](https://nginx.org/en/docs/http/ngx_http_core_module.html#listen))。実装・試験は未完了。
+
 <a id="http-network-boundary"></a>
 
 ### ネットワーク境界・計時・通常ファイルI/Oの合意事項(HTTP 10/10・2026-10-07)
@@ -1161,7 +1175,7 @@ bad_alloc後にresetで200/OKへ戻して復旧する処理や、reset失敗時�
 | error_page | 計時失敗等の異常時の詳細遷移。bad_alloc時の接続終了は合意済み。送信中の本文はpendingResponse_に保持し、完了または打ち切り時に回収する。prepareResponse/beginWritingResponseの宣言/処理順序、pendingResponse_の値メンバー保持、FileReadPurposeの2用途、makeError/prepareErrorPage/finishErrorPageの役割/宣言/動作は合意済み。通常の読み取り失敗時に元コードを保持して内蔵HTMLへ戻す規則と、メモリ不足の接続終了は区別する |
 | fd継承 | 2026-11-18にopen直後のF_SETFD/FD_CLOEXEC設定と、設定失敗時の回収を採用。CGI子の起動失敗時は複製fdとメモリを解放する。保存途中ファイルを子側から削除しないFileWriteTask::cleanupInChild()を2026-11-19に採用。呼び出し口はClient::cleanupInChild()を2026-11-19に採用 |
 
-アップロード保存は次節の2026-11-16合意で分割する。autoindexは2026-11-19に列挙/ソート/HTML生成の段階分割を採用し、Client所有のAutoindexTaskを採用し、API/処理量などを次に具体化する。大きい本文のserializeの分割と資源量も今後の設計対象である。
+アップロード保存は次節の2026-11-16合意で分割する。autoindexは2026-11-19に列挙/ソート/HTML生成の段階分割を採用し、Client所有のAutoindexTaskを採用し、API/処理量などを次に具体化する。大きい本文のserializeは、2026-11-21〜23合意のヘッダー/本文の分離送信(本文をpendingResponse_に保持して参照送信し、ヘッダーだけを生成する)で本文コピーが解消済みとして2026-12-11に閉じた([WF-04](#file-write-abnormal))。本文全量の保持はHTTP-72の採用案に従う。
 
 #### 効果と限界
 
@@ -1195,7 +1209,7 @@ int start(FileWriteRequest& request);
 
 保存先パス・保存名をタスク自身の値として保持し、既存の新規作成条件でopenする。その両方に成功してから、指示のbodyをタスク所有の空の文字列へswapで移して書き込み位置を0にする。開始失敗時は本文を移さず、request.bodyを変更しない。開始成功後は一時的なFileWriteRequestを破棄でき、タスクはそのパス・名前・本文への参照やポインターを残さない。
 
-戻り値0は保存開始の準備完了だけを表し、writeや全量保存・closeの成功を表さない。空本文も保存完了は後続の進行処理で確認する。std::bad_allocは通常の開始失敗コードへ変換せず、既存の接続終了方針に従う。startの状態別の呼び出し契約は下記に従う。通常の開始失敗でERRORへ進む方針は合意済み。通常の開始失敗時の解放は下記に従う。例外時の具体的な回収手順は別途定める。
+戻り値0は保存開始の準備完了だけを表し、writeや全量保存・closeの成功を表さない。空本文も保存完了は後続の進行処理で確認する。std::bad_allocは通常の開始失敗コードへ変換せず、既存の接続終了方針に従う。startの状態別の呼び出し契約は下記に従う。通常の開始失敗でERRORへ進む方針は合意済み。通常の開始失敗時の解放は下記に従う。例外時の回収は[EX-01〜04](#exception-containment)とcancelの契約に従う。
 
 <a id="file-write-step"></a>
 
@@ -1266,7 +1280,7 @@ void cancel();
 
 本文・パス・保存名などの保持データを解放し、書き込み位置を含むタスクの状態を未開始へ戻す。どの状態でも繰り返し呼べ、二重close・二重削除を起こさない。cancel後は保存名を取得できず、takeFilenameは出力不変でfalseを返す。取得済みで呼び出し側が所有する保存名は変更しない。
 
-デストラクターも同じ後始末を行い、例外を外へ出さない。cancelと破棄時の解放・削除の具体的な例外対策と、Client/EventLoopの切断・期限超過・SIGINT・CGI子専用解放への組み込みは、後続の状態/異常経路の設計で具体化する。
+デストラクターも同じ後始末を行い、例外を外へ出さない。cancelと破棄時のログの例外対策は[WF-03](#file-write-abnormal)、切断は[DC-01〜04](#file-task-disconnect)、例外は[EX-01〜04](#exception-containment)、SIGINTは[WF-01](#file-write-abnormal)、CGI子専用解放は既存のcleanupInChildに従う(2026-12-11合意)。
 
 <a id="file-write-phase"></a>
 
@@ -1319,7 +1333,7 @@ IDLEからのstartが通常の開始失敗となった場合、タスクが保�
 
 入力のFileWriteRequestはパス・保存名・本文を含めて維持する。開始成功時だけ本文をswapする既存の順序に従う。今回新規作成した途中ファイルがあれば既存の後始末契約を適用し、作成していない既存対象を保護する。後始末に必要なパスは削除試行と失敗時のログ記録を終えてから解放する。
 
-ERRORになったタスクの再利用はcancelでIDLEへ戻してから行う。WRITING/DONE/ERROR/TAKENでstartが500を返す場合は、既存の状態維持契約を適用する。std::bad_allocは既存の接続終了方針に従い、例外時の具体的な資源回収経路は別途定める。
+ERRORになったタスクの再利用はcancelでIDLEへ戻してから行う。WRITING/DONE/ERROR/TAKENでstartが500を返す場合は、既存の状態維持契約を適用する。std::bad_allocは既存の接続終了方針に従い、例外時の回収は[EX-01〜04](#exception-containment)に従う。
 
 <a id="file-write-noncopyable"></a>
 
@@ -1349,7 +1363,7 @@ ClientのStateにWRITING_FILEを追加する。
 | WRITING_FILEでCOMPLETED | takeFilenameで保存名を取得し、makeUploadSuccessの戻り値をprepareResponseへ渡す |
 | WRITING_FILEでFAILED | タスク側で後始末済みの結果を受け、makeError(500)の戻り値をprepareResponseへ渡す |
 
-成功応答は既存の共通送信準備を経てWRITING_RESPONSEへ進む。エラー応答も共通送信準備を使い、error_page設定があれば既存のREADING_FILE経路へ進む。保存完了後はRouterを再実行せず、保存処理の再開もしない。切断は[DC-01〜04](#file-task-disconnect)、例外は[EX-01〜04](#exception-containment)に従う(2026-12-11合意)。期限超過・SIGINT時の詳細な遷移と回収、COMPLETED後のtakeFilenameが契約に反してfalseだった場合の扱いは後続の異常経路設計で具体化する。
+成功応答は既存の共通送信準備を経てWRITING_RESPONSEへ進む。エラー応答も共通送信準備を使い、error_page設定があれば既存のREADING_FILE経路へ進む。保存完了後はRouterを再実行せず、保存処理の再開もしない。切断は[DC-01〜04](#file-task-disconnect)、例外は[EX-01〜04](#exception-containment)に従う(2026-12-11合意)。期限超過は下記の回収後500、SIGINTと、COMPLETED後のtakeFilenameが契約に反してfalseだった場合は[WF-01・02](#file-write-abnormal)に従う。
 
 <a id="file-write-step-failure"></a>
 
@@ -1364,7 +1378,7 @@ WRITING中のwriteが0・負値を返した場合、または最後のcloseが�
 
 通常の失敗結果を受けたClientはmakeError(500)から共通送信準備へ進む。後続のstep/cancel/破棄は回収済み資源を再びclose・削除しない。ERRORからのstepは状態を維持してFAILEDを返す。IDLE/TAKENでstepがFAILEDを返す場合は、それぞれの状態維持契約を適用する。
 
-削除失敗時のファイルはディスク上に残り得るため、失敗ログで対象を確認できるようにする。ログ記録や解放経路での例外の具体的な処理は、既存のbad_alloc時の接続終了とデストラクターの例外非送出の方針に沿って後続の異常経路設計で定める。
+削除失敗時のファイルはディスク上に残り得るため、失敗ログで対象を確認できるようにする。ログ記録や解放経路での例外は[WF-03](#file-write-abnormal)に従い、ログが失敗しても回収を続ける。
 
 <a id="file-write-success-release"></a>
 
@@ -1386,7 +1400,7 @@ FILE_WRITE_REQUIREDの処理でFileWriteTask::startが0を返し、保存本文�
 
 開始失敗時は既存の契約に従ってFileWriteRequestを保持し、通常のエラー応答経路へ進む。本決定の解放タイミングはアップロード保存の開始成功時に適用する。CGIなど他の処理経路の要求本文の解放時期は個別に扱う。multipart抽出時からタスク開始までの本文の重複保持は引き続きピークメモリの測定対象とする。
 
-要求本文の解放中にstd::bad_allocが発生した場合は既存の接続終了方針に従い、開始済みタスクの後始末にはcancelの契約を適用する。例外捕捉と呼び出し順序の具体的な組み込みは異常経路設計で定める。
+要求本文の解放中にstd::bad_allocが発生した場合は既存の接続終了方針に従い、開始済みタスクの後始末にはcancelの契約を適用する。例外捕捉は[EX-01〜04](#exception-containment)に従う。
 
 <a id="request-release-body-api"></a>
 
@@ -1463,7 +1477,7 @@ Clientはstart直前の開始時刻を基準に、start成功後すぐに時刻�
 
 期限内なら既存の開始成功経路へ進む。アップロードの元のHttpRequest本文の解放は、start成功後に行う既存の契約を維持し、期限内の保存ではstepを進める前に済ませる。開始成功直後に期限超過となった場合はタスクを回収してエラー応答経路へ進む。
 
-start自体が失敗した場合は、復帰時の期限超過にかかわらず既存の開始失敗経路を使う。静的読み取りは500、保存はstartが返したHTTPコードを共通送信準備へ渡し、error_pageは元の応答を保持した内蔵HTMLで確定する。計時失敗は下記の回収/接続終了に従う。メモリ確保失敗時の具体的な回収経路は後続の異常経路設計で定める。
+start自体が失敗した場合は、復帰時の期限超過にかかわらず既存の開始失敗経路を使う。静的読み取りは500、保存はstartが返したHTTPコードを共通送信準備へ渡し、error_pageは元の応答を保持した内蔵HTMLで確定する。計時失敗は下記の回収/接続終了に従う。メモリ確保失敗時の回収は[EX-01〜04](#exception-containment)に従う。
 
 <a id="file-task-poll-timeout"></a>
 
@@ -1540,6 +1554,19 @@ READING_FILE(静的ファイル・error_page)・WRITING_FILE・GENERATING_AUTOIN
 | DC-04 | 保存中の切断 | WRITING_FILE中もDC-03に従う。FileWriteTaskの既存のcancel契約で、今回新規作成した途中ファイルを削除する。保存とcloseに成功済みのファイルは保護する。受信済みの本文で保存を完了させる特例は設けない |
 
 根拠(DC): 課題PDFの必須要件(クライアント切断の適切な処理、無期限ハング禁止、単一poll)。要求完成後の追加データを読み捨てるのは、未読データを残したcloseでRSTが送られ得る([RFC 1122 §4.2.2.13](https://www.rfc-editor.org/rfc/rfc1122#page-87))ことと、受信バッファが満杯になってクライアントの送信が止まることを避けるため。[RFC 9112 §9.6](https://www.rfc-editor.org/rfc/rfc9112.html#section-9.6)の段階的な切断も同じ理由による。TCPの半閉鎖は[RFC 9293 §3.6](https://www.rfc-editor.org/rfc/rfc9293#section-3.6)に基づく。EOF後のソケットは読み取り可能と報告され続けるため、監視を外す。POLLHUP・POLLERR・POLLNVALは`events`に指定しなくても返る([poll(2)](https://man7.org/linux/man-pages/man2/poll.2.html))。Linuxでは、相手のFINだけならPOLLIN(recv=0)、RSTや双方向の終了ならPOLLERR/POLLHUPが返る(カーネル実装`tcp_poll`、POSIXの規定ではない)。保存中の切断は、非冪等な要求の結果を応答なしでクライアントが知り得ない点([RFC 9110 §9.2.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-9.2.2))でどちらの方式も許されるため、CGI-113との一貫性と資源の早期解放を優先した。実装・試験は未完了。
+
+<a id="file-write-abnormal"></a>
+
+### アップロード保存の残りの異常経路とserialize(2026-12-11合意)
+
+| ID | 項目 | 決定 |
+|---|---|---|
+| WF-01 | SIGINT時の保存中タスク | SIGINTは即時終了とし、既存のCGI-118どおりClientを閉じる。保存中のFileWriteTaskはcancelし、既存の契約で今回新規作成した途中ファイルを削除する。保存とcloseに成功済みのファイルは残す。保存の完了を待つ例外は設けない |
+| WF-02 | COMPLETED後のtakeFilename失敗 | 契約上起きない状態として、ERRORレベルのログを出し、makeError(500)から共通送信準備へ進む。保存済みのファイルは削除しない |
+| WF-03 | 回収処理内のログ | cancel・デストラクター・step内の失敗時回収で行うログ(削除失敗時のパス記録など)は`try { ... } catch (...) {}`で囲む。ログが失敗しても、close・削除・解放を最後まで続け、例外を外へ出さない。`std::remove(path.c_str())`自体は確保を伴わないため、そのまま使う |
+| WF-04 | 大きい本文のserialize | 2026-11-21〜23合意の分離送信(ヘッダーだけをserializeHeadersで生成し、本文はpendingResponse_に保持して参照送信する)で本文コピーは解消済みとし、残件を閉じる。本文全量の保持はHTTP-72の採用案に従う |
+
+根拠: SIGINTを即時終了とするのは、nginxのINT/TERMが即時終了(fast shutdown)、QUITが処理中の要求を終えてからの終了(graceful shutdown)と区別されている考え方に合わせたもの([nginx: Controlling nginx](https://nginx.org/en/docs/control.html))。500は想定外の状態を表す([RFC 9110 §15.6.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.6.1))。WF-03は[EX-02](#exception-containment)の回収処理の契約と、既存の削除失敗時のログ記録を両立させるため。実装・試験は未完了。
 
 <a id="file-task-clock-failure"></a>
 
