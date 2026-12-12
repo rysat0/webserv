@@ -24,7 +24,12 @@ HTTP/1.2〜1.9の要求はHTTP/1.1と同じ規則で扱う(HTTP-04)。受信し�
 - **確定(C-39)**: listenを省略したserverは、起動権限に関係なく`0.0.0.0:8000`で待ち受ける。権限判定は実装しない。C-05のNGINX既定値採用方針のうちlistenだけをこの固定値に変更し、他の項目の既定値は維持する。明示したlistenはC-10・C-11に従ってそのIP・ポートを使用し、80番も指定可能とする。既定値補完後の重複・競合はC-12に従って起動エラーとし、複数serverでlistenを省略して同一アドレスになった場合も拒否する。bind失敗時は起動を中止し、別IP・別ポートへ自動変更しない。
 - `SO_REUSEADDR` の意味(TIME_WAIT中の再bind。付けないと再起動時に `bind` が失敗する)。
 - `listen` の backlog の意味と上限(`/proc/sys/net/core/somaxconn`)。
-- `accept` はlistenソケットが**読み取り可能**になってから呼ぶ(poll対象)。1回のPOLLINで複数接続が溜まっている可能性 → 1回だけ受けるか、ループするか(read/write等のerrno禁止とacceptの失敗処理を区別し、具体的な手順はN5で決める)。
+- `accept` はlistenソケットが**読み取り可能**になってから呼ぶ(poll対象)。
+- **合意済み(AC-01〜05・2026-12-11)**: 正本は [Requirementsのacceptの手順](../Requirements.md#accept-procedure)。
+  - 各listen fdにつき、POLLINの周に1回だけacceptする。ループすると2回目以降は準備確認のない呼び出しとなり、キューが空かどうかをerrnoなしで判定できないため。
+  - listenソケットと接続ソケットの両方に`fcntl(fd, F_SETFL, O_NONBLOCK)`を設定する。poll後でもacceptまでに接続が消え得るため、listenソケットも非ブロッキングにする。Linuxではacceptした接続がO_NONBLOCKを継承しない([accept(2)](https://man7.org/linux/man-pages/man2/accept.2.html))。`accept4`は許可関数にない。
+  - accept成功後は、getsockname → O_NONBLOCK・FD_CLOEXEC → pollfdsの`reserve` → Client生成・登録の順とし、途中の失敗では新規fdだけを閉じる。
+  - backlogは`SOMAXCONN`とし、`somaxconn`による切り詰めに任せる([listen(2)](https://man7.org/linux/man-pages/man2/listen.2.html))。
 - 許可関数に `setsockopt`, `getsockname`, `getprotobyname`, `htons` 系がある。`getsockname` は「ポート0で bind したとき実ポート取得」「接続ごとの SERVER_PORT/ローカルアドレス取得」で使える。
 - **確定(C-28)**: tasugiyaはacceptした接続に対するgetsocknameでサーバー側IP・ポートを取得し、rysatoのHTTP/Router側へ渡す。HTTP/1.0でHostがない場合の末尾/補完301に使う。listenの0.0.0.0やacceptで得たクライアント側アドレスを代用しない。有効なHostがある場合はその明示ポートごとURLに使い、Hostにポートがなければ接続のポートを自動追加しない。ConnectionInfoの受け渡しはCGI-93で合意済み。[接続先情報の取得失敗時の契約](../Requirements.md#getsockname-failure)に従う。
 - **取得失敗時**: accept直後のgetsocknameが失敗したら、EventLoopが新規接続のfdを一度だけ閉じる。Client生成・poll登録・HTTP応答生成は行わず、既存接続の処理を続ける。
@@ -94,6 +99,7 @@ HTTP/1.2〜1.9の要求はHTTP/1.1と同じ規則で扱う(HTTP-04)。受信し�
 
 - 課題PDFのerrno禁止はread/write後の挙動変更について記されている。CGIのstat/access失敗は、失敗直後のerrnoをCGI-90の404/403/414/500の分類に使う。DELETEのstd::remove失敗はHTTP-48に従い失敗直後のerrnoで分類する。read/write(recv/send)のエラー処理にはこの分類を適用しない。保存失敗後にstd::removeを呼ぶ場合も、書き込み失敗のerrnoではなく削除呼出し自身の結果を使い、元の500を維持する。accept/poll等の具体的な分岐方法は別途確定する。
 - `EMFILE`(fd枯渇)時の `accept` 失敗 → listen fd が常にPOLLINのままになるbusy loop化(対策: 接続数上限、失敗時のログ抑制)。
+- **合意済み(AC-04・2026-12-11)**: accept失敗は原因をerrnoで区別せず、固定文字列のログ(連続失敗の初回のみ)を出し、そのlisten fdを100 msだけpoll対象から外す。計時失敗時は外さない。接続数上限は設けない(HTTP-72)。
 
 > **未実施の検証**: 「poll→各方向1回」の部分送受信・再通知・EOF/RST・ハングの有無は04で確認する。accept/poll自体の失敗処理はtasugiya側の残る内部設計であり、HTTP 10項目の完了と混同しない。
 
@@ -124,6 +130,7 @@ HTTP/1.2〜1.9の要求はHTTP/1.1と同じ規則で扱う(HTTP-04)。受信し�
 
 - `signal()` のみ許可(`sigaction` は許可外)。ハンドラ内で安全にできること(**`volatile sig_atomic_t` フラグ設定のみ**)。
 - SIGINT: フラグ方式のグレースフル終了(決定済み)。pollがEINTRで返る → フラグ確認 → cleanup。
+- **合意済み(WF-01・2026-12-11)**: SIGINTは即時終了とし、処理中の応答も打ち切る(CGI-118)。保存中のアップロードはcancelして途中ファイルを削除し、保存済みファイルは残す。nginxのINT/TERM(即時終了)とQUIT(処理中の要求を終えてから終了)の区別に合わせた([nginx: Controlling nginx](https://nginx.org/en/docs/control.html))。正本は [Requirementsの保存の異常経路](../Requirements.md#file-write-abnormal)。
 - SIGPIPE: 無視(決定済み)。
 - SIGCHLD: ハンドラー・SIG_IGNによる自動回収を追加せず、EventLoopがwaitpid(pid, &st, WNOHANG)で回収する(CGI-109・110)。実行中/回収待ちはpoll待ち時間を最大100 msとする(CGI-111)。
 - 子はexecve前にSIGPIPEをSIG_DFLへ戻す(CGI-117確定)。親のSIGPIPE無視は維持し、SIGCHLDをSIG_IGNにしない。
@@ -134,6 +141,7 @@ HTTP/1.2〜1.9の要求はHTTP/1.1と同じ規則で扱う(HTTP-04)。受信し�
   - 例外方針: 通常の失敗は戻り値方式、例外は接続処理側で捕捉する。std::bad_alloc時は当該接続のfd・保持本文・送信バッファ等を回収してcloseし、追加確保を伴う500の再生成や復旧は行わない。ほかの接続を継続し、関連CGIは既存の停止/回収へ進める。捕捉位置と回収経路は2026-12-11に[EX-01〜04](../Requirements.md#exception-containment)で合意済み。
   - **合意済み(EX-01〜04・2026-12-11)**: EventLoopの各処理単位(listen・Client・CGIイベント、期限確認、ファイルタスクのstep)をtry/catchで囲み、捕捉したら対象ClientをCLOSINGにして継続する。回収処理はメモリを確保せず、例外を投げず、再呼び出しで二重closeしない。捕捉節のログは固定文字列のみ。`std::exception`を捕捉し、最外周に保険の`catch(...)`を1か所置く。`main`だけでの捕捉はサーバー全体が止まるため採用しない。
   - **合意済み(EX-03)**: pollfdsの毎周再構築を維持し、容量`listen数 + Client数 + 2×CGIプロセス数`を増加後の数でClient確定・CGI起動の前に`reserve`する。余裕分は設けない。C++98は`reserve`後に指定数を超えるまで再確保しないため、再構築自体は確保せず、確保の失敗箇所を新規受付とCGI起動に限定できる。
+  - **合意済み(WF-02〜04・2026-12-11)**: 回収処理(cancel・デストラクター)内のログは`try { ... } catch (...) {}`で囲み、失敗しても回収を続ける。保存完了後に保存名を取得できない契約違反は、ログを出して500とし、保存済みファイルは残す。大きい本文のserializeは分離送信で本文コピーが解消済み。
   - Linuxは既定でオーバーコミットするため、`bad_alloc`が実際に起きるのは`ulimit -v`などで上限を設けた場合に限られ、OOM killerの`SIGKILL`は捕捉できない([malloc(3)](https://man7.org/linux/man-pages/man3/malloc.3.html)、[overcommit-accounting](https://www.kernel.org/doc/html/latest/mm/overcommit-accounting.html))。
   - `std::string`/`vector` の無制限成長の防止(ヘッダー/ボディ/CGI出力に上限)。
   - ゼロ除算、範囲外アクセス、NULL参照、`std::string::substr` の例外(`out_of_range`)など、C++98特有のクラッシュ要因の洗い出し。

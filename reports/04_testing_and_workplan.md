@@ -100,6 +100,7 @@
 | Client本体の周末での削除 | [2026-11-18合意](../Requirements.md#client-deferred-destruction): 終了確定時にCLOSINGとし、ファイルタスクcancel/fd監視解除とclose/CGI関連付け解除を行い、本体deleteとコンテナ除去はEventLoop周末まで遅らせることを確認。後段のイベント/期限/ファイル走査でCLOSINGを処理せず、古いpoll通知を既存の有効性確認で除外する。終了処理の再呼び出しとデストラクターで二重close/削除を起こさず、成功済みファイルを維持する。CGI停止/子回収を継続し、切断後の結果をClientへ返さない。走査中と周末削除後の参照の有効性を確認する |
 | 例外の捕捉と接続単位の回収 | [2026-12-11合意](../Requirements.md#exception-containment): `ulimit -v`等で確保失敗を起こし、要求解析・応答生成・serialize・ファイルタスク・CGIイベント中の`bad_alloc`で、対象ClientだけがCLOSINGへ進み、サーバーと他の接続が継続することを確認。500の再生成や内蔵HTML生成を行わず、回収処理で追加確保・例外・二重closeが起きない。捕捉節のログが固定文字列のみであることを確認。新規受付/CGI起動時のpollfdsの`reserve`失敗では新規fdだけを閉じ(CGIは既存の失敗経路)、毎周の再構築で再確保が起きないことを確認する |
 | ファイル処理中のクライアント切断 | [2026-12-11合意](../Requirements.md#file-task-disconnect): 大きな静的ファイル/error_page読み取り・アップロード保存・autoindex生成の途中で、(1)追加データの送信、(2)`shutdown(SHUT_WR)`による半閉鎖、(3)RST(SO_LINGER 0でclose)を自作socketで起こす。(1)は読み捨てられて次の要求として解析されず、(2)は処理を続けて応答が届き、(3)はタスクcancelからCLOSING・周末削除へ進むことを確認。保存中の(3)で今回作成した途中ファイルが削除され、保存とclose成功後のファイルは残る。EOF後にPOLLINの空回りが起きないことをCPU使用率で確認する |
+| 保存中のSIGINTと回収処理のログ | [2026-12-11合意](../Requirements.md#file-write-abnormal): 大きなアップロードの保存中にSIGINTを送り、途中ファイルが削除され、保存済みファイルが残り、全fd/メモリを回収して終了することを確認。途中ファイルの削除失敗(書き込み権限のないディレクトリ等)と確保失敗を組み合わせ、ログが失敗しても回収が最後まで進み、例外が外へ出ないことを確認する。takeFilenameの契約違反はテスト用の注入で500とログを確認し、保存済みファイルを削除しない |
 | ファイル処理の計時失敗 | [2026-11-18合意](../Requirements.md#file-task-clock-failure): 静的読み取り/error_page/保存の開始時刻取得・開始直後/step前後の必要な再計時で取得/解析失敗や逆行を注入し、該当ClientがタスクcancelからCLOSING、fd監視解除/close、CGI関連付け解除と既存回収、周末削除へ進むことを確認。開始時刻取得失敗ではタスクを開始せず、追加の500/error_page/内蔵HTMLを生成しない。保存途中の今回作成したファイルを回収し、保存とclose成功後のファイルは保護する。再終了処理/破棄で二重close/削除を防ぎ、共通時刻の失敗時は影響する各ファイル処理中の接続を終了する |
 | ファイルタスクのFD_CLOEXEC | [2026-11-18合意](../Requirements.md#file-task-cloexec): open直後にF_SETFD/FD_CLOEXECを設定し、成功後だけstart成功と保存本文のswapを行うことを確認。設定失敗を注入し、fdの一度だけのclose、今回作成した途中ファイルの削除、指示側本文の維持、保存500/読み取りfalseの返却を確認。設定処理も開始期限に含める。ファイル読み書き中にCGIを起動し、exec成功後の不要fd非継承を確認する。子の起動失敗では複製fd/メモリを回収して親の保存途中ファイルを保護する。専用解放は下記のcleanupInChildを採用し、入口は下記のClient::cleanupInChildを使う |
 | FileWriteTaskの子専用解放API | [2026-11-19合意](../Requirements.md#file-write-child-cleanup): publicなvoid cleanupInChild()をCGI起動失敗の子で各Phaseから呼び、複製fdを一度だけcloseしてfd=-1、保持本文/パス/保存名を解放し位置0/IDLEへ戻すことを確認。親の保存途中/成功済みファイルを削除せず、再呼び出しと続くcancel/デストラクターで二重close/削除を起こさない。Client破棄前に実行し、子の追加確保/ログ/HTTP応答/外へ出る例外がなく、親の保存処理を継続できることを子対象のメモリ検査と並行保存で確認する。入口は下記のClient::cleanupInChildを使う |
@@ -206,6 +207,7 @@
 | CGIのSERVER_PORT | CGI-35: 複数のlistenで、それぞれの接続を受け付けたポート番号が10進数の文字列として渡されることを確認する。標準ポートも省略しない規則を確認し、変数の空文字列・省略がないことを確認する |
 | CGIのREMOTE_ADDR | CGI-36: 接続元のIPv4アドレスがドット区切りの10進数で渡され、ポート番号を含まないことを確認する。X-Forwarded-For等に異なる値があってもREMOTE_ADDRが変わらず、変数の空文字列・省略がないことを確認する |
 | accept直後の接続先情報取得失敗 | [接続先情報の取得失敗時の契約](../Requirements.md#getsockname-failure)に従い、新規接続だけgetsocknameの失敗を注入する。該当fdを一度だけ閉じ、Client生成・poll登録・Router呼び出し・応答送信が行われず、既存の接続と以後の正常な新規接続が処理されることを確認する。成功時は実際のローカルIPv4とポートがConnectionInfoに入ることを確認する |
+| acceptの手順と失敗 | [2026-12-11合意](../Requirements.md#accept-procedure): 多数の同時接続(siege等)で、各listen fdにつき各周1回のacceptでも全接続が受け付けられることを確認。listen/接続ソケットがO_NONBLOCKであることを確認する。`ulimit -n`を小さくしてfdを枯渇させ、accept失敗時にlisten fdが100 msだけ外れてCPUの空回りが起きず、ログが連続失敗の初回だけで、fd解放後に待っていた接続が受け付けられることを確認。O_NONBLOCK/FD_CLOEXEC設定・reserve・Client生成の失敗を注入し、新規fdだけが閉じられて既存の接続が進むことを確認する |
 | CGIのSERVER_NAME | CGI-37: Hostのポート部分が除かれ、名前の大小文字が保持されることを確認する。HTTP/1.0でHostなしならgetsocknameで取得した接続のサーバー側IPを渡し、listenの0.0.0.0や接続元IPを代用せず、変数の空文字列・省略がないことを確認する |
 | CGIのSERVER_SOFTWARE省略 | CGI-38: CGIへ渡す環境変数にSERVER_SOFTWAREが含まれず、固定値や空文字列で設定されていないことを確認する |
 | CGIのHTTP_*変換 | CGI-39: 転送対象についてAccept→HTTP_ACCEPT、User-Agent→HTTP_USER_AGENT、X-Test→HTTP_X_TEST等の名前の変換を確認する。ヘッダー名の大小文字によらず同じ変換となり、値は前後SP/HTABを除去して大小文字を保持することを確認する。転送対象・重複・名前の検証はCGI-40〜49・75〜83に従う |
@@ -284,7 +286,7 @@
 | # | 論点 | 影響範囲 |
 |---|---|---|
 | Q1 | **関数制約とDateの暫定案**: C++98標準ライブラリとOS/POSIX等の外部関数を区別する(Requirements §4)。std::removeは2026-10-07のユーザー決定により使用可能とし、DELETEと途中ファイルの削除手段はHTTP-50で確定済み。_exit・clock_gettimeの使用不可はCGI-119の既決定を維持。Dateの暦日時取得手段はHTTP-56の別の設計判断として残し、std::removeの採用でDate生成まで確定したとは扱わない。経過時間はHTTP-70/CGI-124〜126の/proc/uptime採用案、ログはHTTP-73の日時省略を維持し、代替案は実環境で検証する | N7, C8, H8 |
-| Q2 | read/write/recv/send後のerrno参照禁止は確定済み。stat/access/waitpidとstd::removeの失敗分類では合意済み規則を使う。std::remove自身の失敗直後のerrnoと、保存失敗のread/write後のerrnoを混同しない。残るaccept/poll等の失敗処理はN5で具体化する | N5 |
+| Q2 | read/write/recv/send後のerrno参照禁止は確定済み。stat/access/waitpidとstd::removeの失敗分類では合意済み規則を使う。std::remove自身の失敗直後のerrnoと、保存失敗のread/write後のerrnoを混同しない。acceptの失敗処理は2026-12-11に[AC-01〜05](../Requirements.md#accept-procedure)で合意済み。残るpoll自体の失敗処理はN5で具体化する | N5 |
 | Q3 | 評価で想定されるアップロードの手段(ブラウザのフォーム/curl) | C6 |
 | Q4 | `Requirements.md` の「norminette不要」「Linux限定」の最終確認(キャンパスルール) | 全体 |
 
