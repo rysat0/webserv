@@ -378,7 +378,7 @@ AutoindexTaskが開いているディレクトリ、取得済み項目名、ソ�
 
 Routerは既存のlocation/root/alias/index/autoindex設定に従う対象の解決と、一覧生成へ進む判断を担当する。共有型とRouteResultは下記のAutoindexRequest/AUTOINDEX_REQUIREDを採用する。開始APIは下記のstartを採用する。進行APIは下記のstepを採用する。結果取得は下記のtakeBodyを採用する。回収は下記のcancelを採用する。Client状態は下記のGENERATING_AUTOINDEXを採用する。Client.hppには値メンバーの完全な型定義としてAutoindexTask.hppをincludeする。
 
-コピー禁止は下記の2026-11-20合意に従う。初期状態とcancel契約も合意済み。具体的な初期資源値、CGI子専用解放、期限と異常経路への組み込みは後続の設計で具体化する。表示/並び順/上限/失敗分類はHTTP-27〜32に従う。
+コピー禁止は下記の2026-11-20合意に従う。初期状態とcancel契約も合意済み。具体的な初期資源値は実装時に定める。CGI子専用解放と異常経路は[AI-01〜04](#autoindex-abnormal)、期限は下記の2026-11-20合意に従う。表示/並び順/上限/失敗分類はHTTP-27〜32に従う。
 
 <a id="autoindex-route-api"></a>
 
@@ -446,7 +446,7 @@ closedirを呼ぶ前にDIR*をタスクの所有状態から外してNULLへ戻�
 
 closedir失敗はFAILEDとし、取得済み項目一覧など不要な保持データを破棄して、呼び出し側が500応答を共通送信準備へ渡す。ソート・HTML生成へ進まず、同じDIR*へのclosedirを再試行しない。後続の回収・キャンセル・破棄でも二重closedirを防ぐ。生成途中の一覧を成功応答へ渡さない。
 
-キャンセル時の回収は下記のcancelを採用する。列挙途中の失敗/上限超過時の回収順序とCGI子専用解放の詳細は後続設計で具体化する。完了条件は全列挙・closedir・ソート・HTML生成の成功とする。
+キャンセル時の回収は下記のcancelを採用する。列挙途中の失敗/上限超過時の回収順序は下記の通常の生成失敗時の回収、CGI子専用解放は[AI-01](#autoindex-abnormal)に従う。完了条件は全列挙・closedir・ソート・HTML生成の成功とする。
 
 <a id="autoindex-enumeration-budget"></a>
 
@@ -534,7 +534,7 @@ void cancel();
 
 cancelは資源回収を担当し、HTTP応答を生成しない。デストラクターも同じ回収処理を使い、例外を外へ出さない。cancelの繰り返しと続く破棄で二重closedirを防ぐ。ディレクトリ内のファイルの削除や変更は行わない。
 
-内部状態は下記のPhaseを採用する。startの状態別契約は下記で合意済み。stepの状態別契約も下記で合意済み。通常の生成失敗は下記の回収後にFAILEDを返す。closedir失敗時のログ方針、例外と期限/切断/CGI子専用経路への具体的な組み込みは後続の設計で定める。
+内部状態は下記のPhaseを採用する。startの状態別契約は下記で合意済み。stepの状態別契約も下記で合意済み。通常の生成失敗は下記の回収後にFAILEDを返す。closedir失敗時のログ方針・例外・切断・SIGINT・CGI子専用経路は[AI-01〜04](#autoindex-abnormal)、期限は下記の2026-11-20合意に従う。
 
 <a id="autoindex-phase"></a>
 
@@ -600,7 +600,7 @@ ENUMERATING/SORTING/BUILDINGで通常の生成失敗を検出した場合、step
 
 Clientはこの結果を受けてmakeError(500)を共通送信準備へ渡す。回収中のclosedir失敗でも元の生成失敗に対応する500を維持する。後続のstepはERRORのままFAILEDを返し、cancel/破棄でも回収済み資源を重ねて処理しない。
 
-cancelはIDLEへ戻す契約であり、生成失敗の結果を返す際はERRORとする。共通化する内部回収処理の具体形、closedir失敗時のログ方針と例外時の回収は後続の設計で定める。std::bad_allocは既存の接続終了方針に従い、通常のFAILEDへ変換しない。
+cancelはIDLEへ戻す契約であり、生成失敗の結果を返す際はERRORとする。内部回収処理の共通化・closedir失敗時のログ方針・例外時の回収は[AI-02・03](#autoindex-abnormal)に従う。std::bad_allocは既存の接続終了方針に従い、通常のFAILEDへ変換しない。
 
 <a id="autoindex-start-failure"></a>
 
@@ -612,7 +612,7 @@ IDLEからのstartが通常の開始失敗となった場合、取得済みDIR*�
 
 入力のAutoindexRequestは全フィールドを維持する。ERRORとなったタスクはcancelでIDLEへ戻してから再利用する。IDLE以外でstartが500を返す場合は、既存の再呼び出し拒否の契約で状態と資源を維持する。
 
-std::bad_allocは通常の開始失敗コードへ変換せず、既存の接続終了方針に従う。回収処理の具体的な共通化、closedir失敗時のログ方針と例外時の解放手順は後続の設計で具体化する。
+std::bad_allocは通常の開始失敗コードへ変換せず、既存の接続終了方針に従う。回収処理の共通化・closedir失敗時のログ方針・例外時の解放は[AI-02・03](#autoindex-abnormal)に従う。
 
 <a id="autoindex-noncopyable"></a>
 
@@ -644,7 +644,7 @@ ClientのStateにGENERATING_AUTOINDEXを追加する。
 
 成功応答は既存の共通送信準備を経てWRITING_RESPONSEへ進む。エラー応答も共通経路で扱い、設定されたerror_pageを読む場合は既存のREADING_FILEへ進む。Routerの再実行や一覧生成の再開始を行わない。
 
-ClientのGENERATING_AUTOINDEXは一覧生成タスクの待機を表し、列挙/ソート/HTML生成の段階はAutoindexTaskのPhaseで管理する。期限とEventLoopの進行順序は下記の共通規則に従う。切断/SIGINT/例外時の具体的な回収経路、COMPLETED後のtakeBodyが契約に反してfalseだった場合の扱いは次に具体化する。
+ClientのGENERATING_AUTOINDEXは一覧生成タスクの待機を表し、列挙/ソート/HTML生成の段階はAutoindexTaskのPhaseで管理する。期限とEventLoopの進行順序は下記の共通規則に従う。切断は[DC-01〜04](#file-task-disconnect)、SIGINT・例外・COMPLETED後のtakeBodyが契約に反してfalseだった場合は[AI-01〜04](#autoindex-abnormal)に従う(2026-12-11合意)。
 
 <a id="autoindex-loop-timeout"></a>
 
@@ -672,7 +672,7 @@ DONEでは完成HTML本文と本文未取得を表す状態を保持し、takeBo
 
 空/1項目/大量項目でも同じ完了処理を適用する。完成本文の8 MiB上限、表示/リンク/並び順を維持し、応答生成/送信中に不要な名前一覧やソート領域を残さない。大量項目の保持データ解放にかかる時間も含めて、最後のstepの処理時間と並行GET/CGIの応答、ピークメモリと完了後の回収量を測定する。
 
-解放経路でのstd::bad_allocは既存の接続終了方針に従う。具体的なコンテナと解放処理、例外捕捉/回収への組み込みは後続の内部設計で具体化する。
+解放経路でのstd::bad_allocは既存の接続終了方針に従う。解放処理は[AI-03](#autoindex-abnormal)、例外捕捉は[EX-01〜04](#exception-containment)に従う。具体的なコンテナは下記の合意に従う。
 
 <a id="autoindex-name-container"></a>
 
@@ -1208,7 +1208,7 @@ bad_alloc後にresetで200/OKへ戻して復旧する処理や、reset失敗時�
 - 共有宣言の正本は[03](reports/03_config_cgi_upload.md#cgi-api)。routeの末尾にFileWriteRequest& writeを追加し、handlePostにも同じ出力を追加する。GET/DELETEには書き込み指示を追加しない。戻り値に対応する出力だけが有効であり、CGI用の型とプロセス側APIは維持する。
 - 分割は個々のopen/write/closeのディスク待ちを非同期化しない。大きいアップロードと小さいGET/CGIを並行させ、期限確認と他接続が進むことを実環境で検証する。multipart全体検証や本文のコピーにかかる時間・全量保持のメモリも残る。
 
-本文のswapによる引き渡しと、引き渡し後にタスクが本文を所有することは合意済み。開始成功時だけ本文を移し、開始失敗時は指示側へ残す契約も合意済み。進行APIは下記のstepを採用した。保存名の結果取得APIも下記で合意済み。キャンセルと破棄時の方針も下記で合意済み。内部状態はPhaseの5種類を採用した。startの状態別の呼び出し契約も合意済み。stepの状態別の呼び出し契約も合意済み。通常の開始失敗時の保持情報の解放も下記で合意済み。コピー禁止も2026-11-17に合意済み。ClientのWRITING_FILEと基本遷移も2026-11-17に合意済み。ファイル読み書きの固定期限方式も2026-11-17に合意済み。2026-11-18に期限を各60秒の採用案とした。静的読み取り/保存の期限超過は回収後500とすることも合意済み。poll待ち時間0の方針も2026-11-18に合意済み。ソケット/CGIイベントを先に処理する順序も合意済み。新規タスクのstepを次の周から行うことも合意済み。Clientの本体削除を周末まで遅らせる方針も合意済み。今周開始フラグによるstep対象管理も2026-11-19に合意済み。全体の期限確認をpoll復帰後・イベント前に置くことも2026-11-19に合意済み。未決定なのは、周末除去の具体形、Client::cleanupInChild()採用後の解放実装と異常時の回収である。これらを実装済み・設計完了とは扱わない。
+本文のswapによる引き渡しと、引き渡し後にタスクが本文を所有することは合意済み。開始成功時だけ本文を移し、開始失敗時は指示側へ残す契約も合意済み。進行APIは下記のstepを採用した。保存名の結果取得APIも下記で合意済み。キャンセルと破棄時の方針も下記で合意済み。内部状態はPhaseの5種類を採用した。startの状態別の呼び出し契約も合意済み。stepの状態別の呼び出し契約も合意済み。通常の開始失敗時の保持情報の解放も下記で合意済み。コピー禁止も2026-11-17に合意済み。ClientのWRITING_FILEと基本遷移も2026-11-17に合意済み。ファイル読み書きの固定期限方式も2026-11-17に合意済み。2026-11-18に期限を各60秒の採用案とした。静的読み取り/保存の期限超過は回収後500とすることも合意済み。poll待ち時間0の方針も2026-11-18に合意済み。ソケット/CGIイベントを先に処理する順序も合意済み。新規タスクのstepを次の周から行うことも合意済み。Clientの本体削除を周末まで遅らせる方針も合意済み。今周開始フラグによるstep対象管理も2026-11-19に合意済み。全体の期限確認をpoll復帰後・イベント前に置くことも2026-11-19に合意済み。異常時の回収は2026-12-11にEX・DC・WF・AIで合意済み。未決定なのは、周末除去の具体形とClient::cleanupInChild()採用後の解放実装で、実装時に定める。これらを実装済み・設計完了とは扱わない。
 
 <a id="file-write-start"></a>
 
@@ -1581,6 +1581,21 @@ READING_FILE(静的ファイル・error_page)・WRITING_FILE・GENERATING_AUTOIN
 
 根拠: SIGINTを即時終了とするのは、nginxのINT/TERMが即時終了(fast shutdown)、QUITが処理中の要求を終えてからの終了(graceful shutdown)と区別されている考え方に合わせたもの([nginx: Controlling nginx](https://nginx.org/en/docs/control.html))。500は想定外の状態を表す([RFC 9110 §15.6.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.6.1))。WF-03は[EX-02](#exception-containment)の回収処理の契約と、既存の削除失敗時のログ記録を両立させるため。実装・試験は未完了。
 
+<a id="autoindex-abnormal"></a>
+
+### AutoindexTaskの残りの異常経路(2026-12-11合意)
+
+切断は[DC-01〜04](#file-task-disconnect)、SIGINTは[WF-01](#file-write-abnormal)と同じ即時終了(cancel)、例外は[EX-01〜04](#exception-containment)、期限超過・計時失敗は2026-11-20合意に従う。本節は残りを定める。
+
+| ID | 項目 | 決定 |
+|---|---|---|
+| AI-01 | CGI子専用解放 | Client::cleanupInChild()からautoindexTask_.cancel()を呼ぶ。AutoindexTaskはディスクに副作用を持たないため、専用APIは設けない。AI-02によりcancelはログを出さないため、子でのログ禁止(CGI-123)に反しない |
+| AI-02 | closedir失敗時のログ | step内の通常の生成失敗の回収(500を返す経路)では、[WF-03](#file-write-abnormal)と同じく`try { ... } catch (...) {}`で囲み、固定文字列とパスのログを出す。cancel・デストラクターではログを出さない |
+| AI-03 | 回収処理の共通化 | DIR*を外してclosedirを一度だけ行い、各コンテナを空のものとの`swap`で解放し、位置を初期化する手順をprivate関数1つにまとめ、cancel・stepの失敗・startの失敗・デストラクターから使う。この関数はメモリを確保せず、例外を投げない([EX-02](#exception-containment))。関数名と細部は実装時に定める |
+| AI-04 | COMPLETED後のtakeBody失敗 | [WF-02](#file-write-abnormal)と同じく、契約違反としてERRORレベルのログを出し、makeError(500)から共通送信準備へ進む |
+
+根拠: closedirの失敗後に再度呼んではならず([closedir(3)](https://man7.org/linux/man-pages/man3/closedir.3.html))、Linuxのcloseはエラー時もfdを解放する([close(2)](https://man7.org/linux/man-pages/man2/close.2.html))。失敗を取り返す手段がなくディスクにも残らないため、cancelでは記録しない。exec成功時は開いているディレクトリストリームが新しいプロセスで閉じられる([POSIX exec](https://pubs.opengroup.org/onlinepubs/9799919799/functions/exec.html))ため、許可関数にない`dirfd`でFD_CLOEXECを設定しなくても、CGIへディレクトリは継承されない。C++98には`shrink_to_fit`がなく、`clear()`は確保済み領域を解放しないため`swap`を使う。実装・試験は未完了。
+
 <a id="file-task-clock-failure"></a>
 
 ### ファイル処理の計時失敗時の接続終了(2026-11-18合意)
@@ -1629,7 +1644,7 @@ EventLoop::cleanupInChildから子に複製された各Clientを破棄する前�
 void cleanupInChild();
 ```
 
-CGI起動失敗の子専用経路で、EventLoop::cleanupInChildが各Clientの本体を破棄する前に呼ぶ。Clientは所有するFileReadTaskにcancel、FileWriteTaskにcleanupInChildを呼び、複製されたファイルfdとタスクの保持データを解放する。保存タスクの通常のcancel/デストラクターが走る前に、子側の削除責任を外す。
+CGI起動失敗の子専用経路で、EventLoop::cleanupInChildが各Clientの本体を破棄する前に呼ぶ。Clientは所有するFileReadTaskにcancel、FileWriteTaskにcleanupInChild、AutoindexTaskにcancel([AI-01](#autoindex-abnormal)、2026-12-11追加)を呼び、複製されたファイルfdとタスクの保持データを解放する。保存タスクの通常のcancel/デストラクターが走る前に、子側の削除責任を外す。
 
 Clientが所有する複製クライアントfdも所有状態から外して一度だけcloseする。送信バッファ・要求・保持応答など、残るClient所有メモリは専用解放と続くClientの破棄で回収する。呼び出し後はCLOSINGとして、EventLoopの子専用経路がClientを破棄する。親の保存途中/成功済みファイルと親の接続・CGIを保護する。
 

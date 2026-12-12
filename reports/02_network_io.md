@@ -202,6 +202,8 @@ ClientはFileReadTaskを値メンバーfileTask_として持ち、両クラス�
 
 2026-11-19合意: AutoindexTaskの回収はvoid cancel()とし、保持DIR*をNULLにしてclosedirを一度だけ行う。名前/番号列/作業領域/HTML/パスとURL/位置を解放または初期化して未開始へ戻し、再呼び出しと破棄で二重closedirを防ぐ。cancel後はtakeBodyが出力不変でfalseを返す。デストラクターも同じ回収を行い例外を外へ出さない。[回収APIの正本](../Requirements.md#autoindex-cancel-api)を参照する。
 
+**合意済み(AI-01〜04・2026-12-11)**: 正本は [Requirementsのautoindexの異常経路](../Requirements.md#autoindex-abnormal)。切断はDC、SIGINTは即時終了のcancel、例外はEXに従う。Client::cleanupInChild()からautoindexTask_.cancel()を呼び、専用APIは設けない。closedir失敗のログはstep内の500経路だけで出し(try/catchで囲む)、cancel・デストラクターでは出さない。closedirは失敗後に再試行できず、ディスクにも残らないため([closedir(3)](https://man7.org/linux/man-pages/man3/closedir.3.html))。回収手順は確保・例外のないprivate関数1つにまとめる。完了後のtakeBody失敗はログと500。
+
 2026-11-19合意: AutoindexTaskはprivateなPhase(IDLE/ENUMERATING/SORTING/BUILDING/DONE/ERROR/TAKEN)で生成段階と終端状態を管理する。初期/cancel後はIDLE、start成功から列挙/ソート/HTML生成へ進み、全工程成功でDONE、本文取得でTAKEN、通常の失敗でERRORとする。別の状態列挙型や完了/失敗/取得済みboolを重ねない。[内部状態の正本](../Requirements.md#autoindex-phase)を参照する。
 
 2026-11-19合意: AutoindexTask::startはIDLEで開始し、他のPhaseでは500を返してDIR*/保持データ/入力指示/状態を維持する。再呼び出し拒否でERRORへ遷移せず、再利用はcancelでIDLEへ戻してから行う。[開始の状態別契約](../Requirements.md#autoindex-start-state)を参照する。
