@@ -32,7 +32,7 @@ class HttpRequest
 
 	private:
 		//shows internal state, REQUEST_LINE -> line1, HEADERS -> line2~
-		enum Phase { REQUEST_LINE, HEADERS, FIXED_BODY, CHUNK_SIZE };
+		enum Phase { REQUEST_LINE, HEADERS, FIXED_BODY, CHUNK_SIZE, CHUNK_DATA, TRAILERS, CHUNK_CRLF};
 
 		State state_;
 		Phase phase_;
@@ -45,6 +45,10 @@ class HttpRequest
 		std::string version_;
 		std::vector<std::pair<std::string, std::string> > headers_;
 		std::string body_;
+		std::size_t chunkCrlfBytes_;
+		std::size_t trailerBytes_;
+		std::size_t chunkExtensionBytes_;
+		std::size_t extensionStart_;
 
 		// without newline(\r\n)
 		std::string line_;
@@ -70,6 +74,13 @@ class HttpRequest
 		static bool parseContentLength(const std::string& value, std::size_t& length);
 		static int checkTransferEncoding(const std::string& value);
 		static bool isValidConnection(const std::string& value);
+
+		std::size_t consumeBody(const char* data, std::size_t len);
+		void parseChunkSizeLine();
+		static bool isValidChunkExtensions(const std::string& line, std::size_t start);
+
+		void consumeChunkCrlfByte(char byte);
+		void parseTrailerLine();
 
 };
 

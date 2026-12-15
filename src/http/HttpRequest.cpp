@@ -167,8 +167,66 @@ namespace
 // initialize
 HttpRequest::HttpRequest(std::size_t maxBodySize)
 : state_(INCOMPLETE), phase_(REQUEST_LINE), errorCode_(0), maxBodySize_(maxBodySize),
+	chunkCrlfBytes_(0), trailerBytes_(0), chunkExtensionBytes_(0), extensionStart_(std::string::npos),
 	pendingCR_(false), lineBytes_(0), headerBytes_(0), remainingBodyBytes_(0)
 {
+}
+
+const std::string& HttpRequest::getMethod() const
+{
+    return this->method_;
+}
+
+const std::string& HttpRequest::getPath() const
+{
+    return this->path_;
+}
+
+const std::string& HttpRequest::getQueryString() const
+{
+    return this->queryString_;
+}
+
+const std::string& HttpRequest::getVersion() const
+{
+    return this->version_;
+}
+
+const std::vector<std::pair<std::string, std::string> >&HttpRequest::getHeaders() const
+{
+    return this->headers_;
+}
+
+std::string HttpRequest::getHeader(const std::string& key) const
+{
+    std::string name = key;
+	std::size_t i = 0;
+
+    while (i < name.size())
+    {
+        if (name[i] >= 'A' && name[i] <= 'Z')
+            name[i] = static_cast<char>(name[i] - 'A' + 'a');
+			++i;
+    }
+	i = 0;
+
+    while (i < this->headers_.size())
+    {
+        if (this->headers_[i].first == name)
+            return this->headers_[i].second;
+			++i;
+    }
+
+    return std::string();
+}
+
+void HttpRequest::releaseBody()
+{
+    if (this->state_ != COMPLETE)
+        return;
+
+    std::string empty;
+    this->body_.swap(empty);
 }
 
 HttpRequest::State HttpRequest::getState() const
@@ -196,6 +254,9 @@ bool HttpRequest::consumeLineByte(char byte)
     const std::size_t maxRequestLineBytes = 8 * 1024;
 	// 8KiB x 4, default amount in nginx
     const std::size_t maxHeaderBytes = 32 * 1024;
+	const std::size_t maxChunkSizeLineBytes = 8 * 1024;
+	const std::size_t maxChunkExtensionBytes = 32 * 1024;
+	const std::size_t maxTrailerBytes = 32 * 1024;
 
     if (this->phase_ == REQUEST_LINE && this->lineBytes_ >= maxRequestLineBytes)
     {
@@ -211,10 +272,24 @@ bool HttpRequest::consumeLineByte(char byte)
         return false;
     }
 
+	if (this->phase_ == CHUNK_SIZE && this->lineBytes_ >= maxChunkSizeLineBytes)
+	{
+		this->fail(400);
+		return false;
+	}
+
+	if (this->phase_ == TRAILERS && this->trailerBytes_ >= maxTrailerBytes)
+	{
+		this->fail(431);
+		return false;
+	}
+
     ++(this->lineBytes_);
 
     if (this->phase_ == HEADERS)
         ++(this->headerBytes_);
+    else if (this->phase_ == TRAILERS)
+        ++this->trailerBytes_;
 
     if (this->pendingCR_)
     {
@@ -243,7 +318,25 @@ bool HttpRequest::consumeLineByte(char byte)
         return false;
     }
 
-    this->line_ = this->line_ + byte;
+	if (this->phase_ == CHUNK_SIZE)
+	{
+		if (this->extensionStart_ == std::string::npos && hexValue(byte) < 0)
+			this->extensionStart_ = this->line_.size();
+
+		if (this->extensionStart_ != std::string::npos)
+		{
+			const std::size_t currentExtensionBytes = this->line_.size() - this->extensionStart_;
+
+			if (currentExtensionBytes >= maxChunkExtensionBytes - this->chunkExtensionBytes_)
+			{
+				this->fail(400);
+				return false;
+			}
+		}
+	}
+
+	this->line_ = this->line_ + byte;
+
     return false;
 }
 
@@ -252,6 +345,7 @@ void HttpRequest::resetLine()
     this->line_.clear();
     this->lineBytes_ = 0;
     this->pendingCR_ = false;
+	this->extensionStart_ = std::string::npos;
 }
 
 void HttpRequest::appendData(const char* data, std::size_t len)
@@ -260,14 +354,30 @@ void HttpRequest::appendData(const char* data, std::size_t len)
 
     while (i < len && this->state_ == INCOMPLETE)
     {
+		if (this->phase_ == FIXED_BODY || this->phase_ == CHUNK_DATA)
+		{
+			i = i + this->consumeBody(data + i, len - i);
+			continue;
+		}
+
 		char byte = data[i];
 		++i;
+
+        if (this->phase_ == CHUNK_CRLF)
+        {
+            this->consumeChunkCrlfByte(byte);
+            continue;
+        }
 
         if (this->consumeLineByte(byte) == false)
             continue;
 
         if (this->phase_ == REQUEST_LINE)
             this->parseRequestLine();
+        else if (this->phase_ == CHUNK_SIZE)
+            this->parseChunkSizeLine();
+        else if (this->phase_ == TRAILERS)
+            this->parseTrailerLine();
         else if (this->line_.empty())
             this->finishHeaders();
         else
@@ -767,4 +877,150 @@ bool HttpRequest::isValidConnection(const std::string& value)
         ++pos;
     }
     return true;
+}
+
+
+std::size_t HttpRequest::consumeBody(const char* data, std::size_t len)
+{
+    std::size_t count = len;
+    if (count > this->remainingBodyBytes_)
+        count = this->remainingBodyBytes_;
+
+    this->body_.append(data, count);
+    this->remainingBodyBytes_ = this->remainingBodyBytes_ - count;
+
+    if (this->remainingBodyBytes_ == 0)
+	{
+		if (this->phase_ == FIXED_BODY)
+			this->state_ = COMPLETE;
+		else
+		{
+			this->chunkCrlfBytes_ = 0;
+			this->phase_ = CHUNK_CRLF;
+		}
+	}
+
+    return count;
+}
+
+const std::string& HttpRequest::getBody() const
+{
+    return this->body_;
+}
+
+// confirm chunk extension(;name=value)
+// value is optional
+bool HttpRequest::isValidChunkExtensions(const std::string& line, std::size_t start)
+{
+    std::size_t pos = start;
+
+    while (pos < line.size())
+    {
+        skipOws(line, pos);
+        if (pos == line.size() || line[pos] != ';')
+            return false;
+
+        ++pos;
+        skipOws(line, pos);
+        if (readToken(line, pos) == false)
+            return false;
+
+        std::size_t equals = pos;
+        skipOws(line, equals);
+        if (equals < line.size() && line[equals] == '=')
+        {
+            pos = equals + 1;
+            skipOws(line, pos);
+            if (readParameterValue(line, pos) == false)
+                return false;
+        }
+    }
+
+    return true;
+}
+
+void HttpRequest::parseChunkSizeLine()
+{
+    const std::size_t maxSize = std::numeric_limits<std::size_t>::max();
+    std::size_t size = 0;
+    std::size_t pos = 0;
+
+	// base16->base10
+	// Line 1 example "1A3;foo=bar\r\n"
+    while (pos < this->line_.size())
+    {
+        const int value = hexValue(this->line_[pos]);
+        if (value < 0)
+            break;
+
+        const std::size_t digit = static_cast<std::size_t>(value);
+        if (size > (maxSize - digit) / 16)
+        {
+            this->fail(400);
+            return;
+        }
+
+        size = size * 16 + digit;
+        ++pos;
+    }
+
+    if (pos == 0 || HttpRequest::isValidChunkExtensions(this->line_, pos) == false)
+    {
+        this->fail(400);
+        return;
+    }
+
+    if (size > (this->maxBodySize_ - this->body_.size()))
+    {
+        this->fail(413);
+        return;
+    }
+
+	this->chunkExtensionBytes_ += this->line_.size() - pos;
+
+    this->remainingBodyBytes_ = size;
+    if (size == 0)
+        this->phase_ = TRAILERS;
+    else
+        this->phase_ = CHUNK_DATA;
+}
+
+// confirm \r\n
+void HttpRequest::consumeChunkCrlfByte(char byte)
+{
+    if (this->chunkCrlfBytes_ == 0)
+    {
+        if (byte != '\r')
+        {
+            this->fail(400);
+            return;
+        }
+
+        this->chunkCrlfBytes_ = 1;
+        return;
+    }
+
+    if (byte != '\n')
+    {
+        this->fail(400);
+        return;
+    }
+
+    this->phase_ = CHUNK_SIZE;
+}
+
+// if it detect "0", then wait to come empty line
+void HttpRequest::parseTrailerLine()
+{
+    if (this->line_.empty())
+    {
+        this->state_ = COMPLETE;
+        return;
+    }
+
+    std::string name;
+    std::string value;
+
+    if (HttpRequest::parseHeaderFields(this->line_, name, value) == false)
+        this->fail(400);
 }
