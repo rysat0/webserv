@@ -45,6 +45,7 @@ private:
 
 	void validateRedirectUrl(const std::string& url) const;
 	void validateLocationPrefix(const std::string& prefix) const;
+	void validateRedirectHostPort(const std::string& hostPort) const;
 
 	std::string resolveConfigPath(const std::string& path) const;
 	std::string makeAbsoluteConfigPath(const std::string& path) const;

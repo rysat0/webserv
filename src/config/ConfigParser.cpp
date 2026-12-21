@@ -508,6 +508,7 @@ void ConfigParser::validateRedirectUrl(const std::string& url) const
         else
             ++i;
     }
+    this->validateRedirectHostPort(hostPort);
 }
 
 // fill out all the configs regarding to validations
@@ -721,4 +722,46 @@ Config ConfigParser::parse(const std::string& configPath)
     this->validateListenConflicts(config);
 
     return config;
+}
+
+void ConfigParser::validateRedirectHostPort(const std::string& hostPort) const
+{
+    std::size_t portPos = std::string::npos;
+
+    if (hostPort.empty())
+        throw std::runtime_error("Missing redirect host");
+
+    // IPv6
+    if (hostPort[0] == '[')
+    {
+        const std::size_t closing = hostPort.find(']');
+
+        if (closing == std::string::npos || closing == 1)
+            throw std::runtime_error("Invalid redirect host: " + hostPort);
+
+        if (closing + 1 < hostPort.size())
+        {
+            if (hostPort[closing + 1] != ':')
+                throw std::runtime_error("Invalid redirect host: " + hostPort);
+
+            portPos = closing + 1;
+        }
+    }
+    // IPv4
+    else
+    {
+        portPos = hostPort.find(':');
+
+        const std::string host = hostPort.substr(0, portPos);
+        const std::string allowed =
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~!$&'()*+,;=%";
+
+        if (host.empty() || host.find_first_not_of(allowed) != std::string::npos)
+            throw std::runtime_error("Invalid redirect host: " + hostPort);
+    }
+
+    if (portPos != std::string::npos)
+    {
+        this->parseDecimal(hostPort.substr(portPos + 1), 1, 65535, "redirect port");
+    }
 }
