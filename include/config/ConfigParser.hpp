@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 #include <set>
+#include <cstdlib>
 
 class ConfigParser
 {
@@ -35,6 +36,24 @@ private:
 
     std::string readFile(const std::string& configPath) const;
     void tokenize(const std::string& text);
+
+	std::size_t parseDecimal(const std::string& text,
+    std::size_t minValue, std::size_t maxValue, const std::string& context) const;
+
+	void parseListen(const std::string& text, std::string& host, int& port) const;
+	void requireArgumentCount(const std::vector<std::string>& args, std::size_t minCount, std::size_t maxCount, const std::string& name) const;
+
+	void validateRedirectUrl(const std::string& url) const;
+	void validateLocationPrefix(const std::string& prefix) const;
+
+	std::string resolveConfigPath(const std::string& path) const;
+	std::string makeAbsoluteConfigPath(const std::string& path) const;
+
+	void requireDirectory(const std::string& path, const std::string& context) const;
+	void requireExecutableFile(const std::string& path, const std::string& context) const;
+	void validateListenConflicts(const Config& config) const;
+
+
 };
 
 #endif
