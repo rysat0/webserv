@@ -492,6 +492,22 @@ void ConfigParser::validateRedirectUrl(const std::string& url) const
 
     if (url.find_first_not_of(allowed) != std::string::npos)
         throw std::runtime_error("Invalid character in redirect URL: " + url);
+
+    const std::string hexChars = "0123456789ABCDEFabcdef";
+
+    std::size_t i = 0;
+
+    while (i < url.size())
+    {
+        if (url[i] == '%')
+        {
+            if (url.size() - i < 3 || hexChars.find(url[i + 1]) == std::string::npos || hexChars.find(url[i + 2]) == std::string::npos)
+                throw std::runtime_error("Invalid percent encoding in redirect URL: " + url);
+            i = i + 3;
+        }
+        else
+            ++i;
+    }
 }
 
 // fill out all the configs regarding to validations
