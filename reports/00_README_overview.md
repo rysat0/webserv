@@ -72,7 +72,7 @@ CGIの起動・計時や各周の処理量には、実環境で確かめてか�
 | N5 | **errno禁止制約下のエラー処理方針** | tasugiya(主)/共 | M | M | ★★★ | 02 |
 | N6 | クライアント切断・半クローズ・shutdown・SIGPIPE | tasugiya | M | S | ★★★ | 02 |
 | N7 | タイムアウト設計(一般60s/CGIは起動から10s・延長なし)、時刻管理 | tasugiya | S | S | ★★ | 02 |
-| N8 | シグナル(SIGINT グレースフル終了、SIGPIPE、SIGCHLD) | tasugiya | M | S | ★★ | 02 |
+| N8 | シグナル(SIGINT 即時終了と回収、SIGPIPE、SIGCHLD) | tasugiya | M | S | ★★ | 02 |
 | N9 | fd・メモリのリーク/上限(EMFILE、bad_alloc)、クラッシュ防止 | tasugiya(主)/共 | M | M | ★★★ | 02 |
 | N10 | 通常ファイルI/Oの扱い(pollが不要な範囲と大容量ファイルの扱い) | 共 | S | S | ★★ | 02 |
 | C1 | 設定ファイル文法(基本文法確定・クォート等は対象外、Configの型/APIも確定・詳細は05) | rysato | M | L | ★★★ | 03 |

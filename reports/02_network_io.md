@@ -25,6 +25,11 @@ HTTP/1.2〜1.9の要求はHTTP/1.1と同じ規則で扱う(HTTP-04)。受信し�
 - `SO_REUSEADDR` の意味(TIME_WAIT中の再bind。付けないと再起動時に `bind` が失敗する)。
 - `listen` の backlog の意味と上限(`/proc/sys/net/core/somaxconn`)。
 - `accept` はlistenソケットが**読み取り可能**になってから呼ぶ(poll対象)。
+- **合意済み(ST-01〜07・2026-12-23)**: 正本は [Requirementsの起動処理と終了コード](../Requirements.md#startup-procedure)。
+  - listen先ごとに `socket` → FD_CLOEXEC → O_NONBLOCK → `SO_REUSEADDR` → `bind` → `listen(SOMAXCONN)` の順に作成し、どこで失敗しても作成済みのlisten fdをすべて閉じて起動失敗(終了コード1)とする。
+  - SO_REUSEADDRはTIME_WAIT中の再bindを許すが、稼働中のlistenとの共有は許さない([socket(7)](https://man7.org/linux/man-pages/man7/socket.7.html))。同じポートで2つ目のwebservを起動すると、2つ目がbindエラーで終了し、1つ目は動き続ける。SO_REUSEPORTは使わない。
+  - 引数なしは`./conf/default.conf`、引数1個はそのパス、2個以上・空文字列は使い方を表示して終了コード1。起動エラーはLoggerのレベルに関係なくstderrへ1行出し、listen失敗ではhost:port・手順・`strerror(errno)`を含める。
+  - 順序は、引数検証 → シグナル設定 → Config解析 → EventLoop生成と初期化関数によるlisten作成 → pollfdsの`reserve` → ループ → EventLoopのdeleteとmainからのreturn。`std::exit`は使わない(自動変数が破棄されないため)。SIGINTによる終了は終了コード0。
 - **合意済み(AC-01〜05・2026-12-11)**: 正本は [Requirementsのacceptの手順](../Requirements.md#accept-procedure)。
   - 各listen fdにつき、POLLINの周に1回だけacceptする。ループすると2回目以降は準備確認のない呼び出しとなり、キューが空かどうかをerrnoなしで判定できないため。
   - listenソケットと接続ソケットの両方に`fcntl(fd, F_SETFL, O_NONBLOCK)`を設定する。poll後でもacceptまでに接続が消え得るため、listenソケットも非ブロッキングにする。Linuxではacceptした接続がO_NONBLOCKを継承しない([accept(2)](https://man7.org/linux/man-pages/man2/accept.2.html))。`accept4`は許可関数にない。
@@ -43,6 +48,7 @@ HTTP/1.2〜1.9の要求はHTTP/1.1と同じ規則で扱う(HTTP-04)。受信し�
 ## N2 アドレス解決・複数listen 【tasugiya, R:M, D:S, ★★★】
 
 - `getaddrinfo`/`freeaddrinfo`/`gai_strerror` の使い方(`AI_PASSIVE`、`host` 省略時 = 全インターフェース)。listen設定はIPv4:portのみで確定(C-10)。IPv4用の `AF_INET` を使い、ホスト名やIPv6の設定は受理しない。
+- **合意済み(ST-02・2026-12-23)**: `getaddrinfo`は使わず、`sockaddr_in`を`memset`で0にしてから、Configで検証済みの4個の十進数を`htonl`、ポートを`htons`で変換して組み立てる。glibcの`getaddrinfo`は数値ホスト名を[inet_aton(3)](https://man7.org/linux/man-pages/man3/inet_aton.3.html)と同じ規則で解釈し、先頭0の要素を8進数とする(`010.0.0.1`が`8.0.0.1`になることをglibc 2.39で確認)。十進数を受理するC-10と食い違うため。正本は [Requirementsの起動処理](../Requirements.md#startup-procedure)。
 - **確定(C-11)**: listenの明示は1serverに最大1回。複数ポートはserverを分け、省略時は既定値で1組を補完する。
 - 異なるserver間でlisten先が重複・競合する場合:
   - **確定(C-12)**: 同一IPv4:portの重複は設定エラーで起動中止。`0.0.0.0:8080` と `127.0.0.1:8080` のような同じポートでの全IPv4/特定IPの競合も拒否する。listen省略時も既定値を補完してから検証する。
@@ -62,7 +68,7 @@ HTTP/1.2〜1.9の要求はHTTP/1.1と同じ規則で扱う(HTTP-04)。受信し�
   - `POLLERR`, `POLLNVAL`(無効fd)の扱い。
 
 - `poll` のタイムアウト引数(ms)と、**タイムアウト見回り**のための上限設定(最短期限までの時間 or 固定1秒など)。
-- `poll` 自体のエラー(`-1`)と **EINTR**(シグナル割り込み)。**errno禁止制約**との関係(→ N5)。SIGINTでのグレースフル終了フラグ確認のためにも、`-1` が返ったらフラグを見てループを継続/終了する。
+- `poll` 自体のエラー(`-1`)と **EINTR**(シグナル割り込み)。**errno禁止制約**との関係(→ N5)。SIGINTの終了フラグ確認のためにも、`-1` が返ったらフラグを見てループを継続/終了する。
 - 通常ファイルfdは poll で常に「準備完了」が返る(意味がない)→ N10。
 - 同等関数(select/epoll)との比較。本チームは poll に決定済み。評価で**poll を選んだ理由とfd数上限の違い**(select は FD_SETSIZE=1024)を説明できる準備。
 
@@ -131,7 +137,7 @@ HTTP/1.2〜1.9の要求はHTTP/1.1と同じ規則で扱う(HTTP-04)。受信し�
 ## N8 シグナル 【tasugiya, R:M, D:S, ★★】
 
 - `signal()` のみ許可(`sigaction` は許可外)。ハンドラ内で安全にできること(**`volatile sig_atomic_t` フラグ設定のみ**)。
-- SIGINT: フラグ方式のグレースフル終了(決定済み)。pollがEINTRで返る → フラグ確認 → cleanup。
+- SIGINT: フラグ方式で終了処理へ進み、処理中の要求は打ち切る(WF-01)。pollがEINTRで返る → フラグ確認 → CGIの停止・回収と全資源の解放 → mainのreturnで終了コード0([ST-05・07](../Requirements.md#startup-procedure))。
 - **合意済み(PL-01〜04・2026-12-11)**: 正本は [Requirementsのpoll失敗処理](../Requirements.md#poll-failure)。pollの-1はerrnoを見ずSIGINTフラグで判定し、フラグがなければreventsを読まずイベント0件の周として期限確認・ファイルタスク・周末削除を続ける(ログは連続失敗の初回のみ、終了しない)。フラグは各周の先頭とpoll復帰直後に確認し、競合による遅れは最大100 msとして受け入れる。2回目のSIGINTは追加動作なし。pollはハンドラーを持つシグナルで割り込まれると常にEINTRで失敗する([signal(7)](https://man7.org/linux/man-pages/man7/signal.7.html))。
 - **合意済み(WF-01・2026-12-11)**: SIGINTは即時終了とし、処理中の応答も打ち切る(CGI-118)。保存中のアップロードはcancelして途中ファイルを削除し、保存済みファイルは残す。nginxのINT/TERM(即時終了)とQUIT(処理中の要求を終えてから終了)の区別に合わせた([nginx: Controlling nginx](https://nginx.org/en/docs/control.html))。正本は [Requirementsの保存の異常経路](../Requirements.md#file-write-abnormal)。
 - SIGPIPE: 無視(決定済み)。

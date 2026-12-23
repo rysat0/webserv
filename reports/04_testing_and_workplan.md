@@ -208,6 +208,7 @@
 | CGIのSERVER_PORT | CGI-35: 複数のlistenで、それぞれの接続を受け付けたポート番号が10進数の文字列として渡されることを確認する。標準ポートも省略しない規則を確認し、変数の空文字列・省略がないことを確認する |
 | CGIのREMOTE_ADDR | CGI-36: 接続元のIPv4アドレスがドット区切りの10進数で渡され、ポート番号を含まないことを確認する。X-Forwarded-For等に異なる値があってもREMOTE_ADDRが変わらず、変数の空文字列・省略がないことを確認する |
 | accept直後の接続先情報取得失敗 | [接続先情報の取得失敗時の契約](../Requirements.md#getsockname-failure)に従い、新規接続だけgetsocknameの失敗を注入する。該当fdを一度だけ閉じ、Client生成・poll登録・Router呼び出し・応答送信が行われず、既存の接続と以後の正常な新規接続が処理されることを確認する。成功時は実際のローカルIPv4とポートがConnectionInfoに入ることを確認する |
+| 起動処理と終了コード | [2026-12-23合意](../Requirements.md#startup-procedure): 引数なしでdefault.conf、引数1個でそのファイルを読むこと、引数2個以上・空文字列で使い方を表示して終了コード1になることを確認。同じポートで2つ目のwebservを起動し、2つ目がbindエラー(host:portと理由を含む1行)で終了コード1、1つ目が応答を続けることを確認。複数listenの途中でbindを失敗させ(使用中のポート・1024未満・存在しないIP)、作成済みのlisten fdが閉じられることを確認。`127.000.000.001`のような先頭0付きの設定が127.0.0.1としてbindされることを確認。再起動直後(TIME_WAIT中)でもbindできることを確認。SIGINTで終了コード0となり、valgrindでリーク・未closeのfdがないことを確認する |
 | acceptの手順と失敗 | [2026-12-11合意](../Requirements.md#accept-procedure): 多数の同時接続(siege等)で、各listen fdにつき各周1回のacceptでも全接続が受け付けられることを確認。listen/接続ソケットがO_NONBLOCKであることを確認する。`ulimit -n`を小さくしてfdを枯渇させ、accept失敗時にlisten fdが100 msだけ外れてCPUの空回りが起きず、ログが連続失敗の初回だけで、fd解放後に待っていた接続が受け付けられることを確認。O_NONBLOCK/FD_CLOEXEC設定・reserve・Client生成の失敗を注入し、新規fdだけが閉じられて既存の接続が進むことを確認する |
 | pollの失敗とSIGINT | [2026-12-11合意](../Requirements.md#poll-failure): CGI実行中・大きなファイルの送信中・アップロード保存中にSIGINTを送り、最大100 ms程度で終了処理が始まり、CGIの停止・回収と全fd/メモリの回収を終えて終了することを確認。終了処理中の2回目のSIGINTで二重解放や異常終了が起きないことを確認する。poll失敗の注入(テスト用の差し替え)で、reventsを読まずに期限確認とファイルタスクが進み、ログが連続失敗の初回だけで、サーバーが終了しないことを確認する |
 | CGIのSERVER_NAME | CGI-37: Hostのポート部分が除かれ、名前の大小文字が保持されることを確認する。HTTP/1.0でHostなしならgetsocknameで取得した接続のサーバー側IPを渡し、listenの0.0.0.0や接続元IPを代用せず、変数の空文字列・省略がないことを確認する |
@@ -309,13 +310,13 @@
 | 7/10 | 合意済み | rysato | HTTP-45〜50で通常ファイルのみ・std::removeで削除・成功204・失敗分類・保存失敗時の後始末/ログを合意済み。空ディレクトリも削除前に拒否し、削除の戻り値と失敗直後のerrnoを確認する。実装・試験は未完了 | C7 |
 | 8/10 | 合意済み(Date暫定) | rysato | HTTP-51〜58で基本形式・最終本文のCL/CT・405のAllow順・301/302の空本文・Server省略・エラー処理順/error_pageを合意済み。Date省略は暫定案で取得手段確認後に見直す。実装・試験は未完了 | H7/H8/H11 |
 | 9/10 | 合意済み・関連APIの具体化中 | 共同 | HTTP-59〜64のうちHTTP-63を2026-11-15に更新。Routerの結果を3種類へ拡張しFileReadRequest出力引数を追加。Config・CGIプロセス側APIは維持。error_pageのprepareErrorPage/finishErrorPageとClientでの元応答保持は合意済み。makeError(code)は設定参照/本文生成/読み取りをせず共通準備経路へ渡す方針も合意済み。prepareErrorPageをClient側の共通送信準備で1回呼ぶ方針も合意済み。旧applyErrorPage/readErrorPageの廃止は合意済み。共通の入口はClient::prepareResponse(const HttpResponse&)として合意済み。実装・試験は未完了 | H4/N4 |
-| 10/10 | 読み取り方式を変更・内部設計は継続 | 共同 | HTTP-71を2026-11-15に更新。全量読み取り後の送信は維持し、Client所有のFileReadTaskを各周最大1回・8 KiBで進める方式へ変更。ClientのREADING_FILEと静的ファイル読み取りの基本遷移、FileReadTaskの値メンバー保持、FileReadTask/Clientのコピー禁止も合意済み。読み取り期限・異常時の遷移・poll待ち・fd継承/解放・error_pageの異常時詳細遷移は未決定。書き込みはFileWriteTaskによる分割・4操作・内部状態・コピー禁止・ClientのWRITING_FILEと基本遷移まで合意済み。保存期限・異常経路と、一覧生成は2026-11-19に列挙/ソート/HTML生成の段階分割を採用し、所有/API/処理量などを具体化する。serializeの対策は未決定。その他の既存規則は維持。実装・試験は未完了 | N4/N6/N7/N9/N10 |
+| 10/10 | 合意済み(採用案を含む・2026-12-11更新) | 共同 | HTTP-71を2026-11-15に更新し、全量読み取り後の送信を維持したまま、Client所有のFileReadTask/FileWriteTask/AutoindexTaskを各周最大1回進める方式へ変更。期限(各60秒の採用案)・poll待ち・fd継承/解放・error_pageの異常時遷移は2026-11-18〜20に合意。例外・切断・SIGINT・保存と一覧の異常経路・accept・poll自体の失敗は2026-12-11にEX/DC/WF/AI/AC/PLで合意。serializeは分離送信で本文コピーを解消済み。残るのは実装時の詳細と採用案の実環境での検証。実装・試験は未完了 | N4/N6/N7/N9/N10 |
 
 2026-11-23に接続情報の取得に失敗した場合の扱い(C-28・CGI-37、共同)を採用した。実装着手前の判断として挙げていたこの項目は完了し、結合試験で動作を確認する。Date省略(HTTP-56)は暫定案を使って実装を進め、変更する場合に再判断する。
 
 送信位置の管理、EventLoopへの組み込み、周末削除、異常時の資源回収は、合意済みの動作を実装設計で具体化する。ファイル処理の期限と各周の処理量、/proc/uptime、[検証済みPWDを使う方式](05_config_agreement.md#config-pwd-resolution)は、実環境で検証し、見直しが必要になった時点で判断する。
 
-2026-11-15の設計修正により、通常ファイルの読み取り方式・FileReadTaskの所有・Routerの3種類の結果を合意した。これは上記の初回合意を一部更新するもの。ClientのREADING_FILEと静的ファイル読み取りの基本遷移、FileReadTaskの値メンバー保持、FileReadTask/Clientのコピー禁止も合意済み。残る異常時の遷移/後始末・読み取り期限・bad_allocの具体的な捕捉位置と異常時の解放への組み込み・poll待ち・fd継承・error_page生成API/遷移と、アップロード保存/autoindex/serializeの扱いは[Requirementsの設計修正](../Requirements.md#file-read-design)で管理し、一つずつ決める。新方式の実装・検証は未着手。
+2026-11-15の設計修正(通常ファイルの読み取り方式・FileReadTaskの所有・Routerの3種類の結果)に伴う未決定事項は、2026-12-11までにすべて合意した。状況の一覧は[Requirementsの残件の状況](../Requirements.md#file-read-design)を参照する。新方式の実装・検証は未着手。
 
 HEAD/OPTIONS、Cookie/セッション、複数CGI言語は現在の必須設計の残件に含めない。CGIの採用案の動作確認、README・デモ・受入試験は別の実装/検証作業として管理する。
 
