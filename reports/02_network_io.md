@@ -166,6 +166,11 @@ HTTP/1.2〜1.9の要求はHTTP/1.1と同じ規則で扱う(HTTP-04)。受信し�
   - 以後の各周はtryReapだけを行い、CGIが0個になったら抜ける。50周(約5秒)を超えたらログを出して抜け、残った子はinitに任せる。終了段階では計時・期限確認・ファイルタスクを行わない。
   - 最後はmainでEventLoopをdeleteして`return 0`。
 
+- **合意済み(SG-01〜04・2026-12-23)**: 正本は [RequirementsのSIGINT以外のシグナル](../Requirements.md#other-signals)。
+  - SIGINT・SIGTERM・SIGQUIT・SIGHUPに同じハンドラーを設定し、同じフラグ(汎用名)を立てて終了段階へ進む。いずれも終了コード0。Ctrl-\のコアダンプや`kill`・端末を閉じたときの後始末なしの終了を防ぐ。QUITの要求完了待ちとHUPの再読み込みは実装しない。
+  - SIGKILL・SIGSTOPは捕捉できない。SIGTSTP・SIGCONT・SIGCHLDは既定のまま。意図して送らないと届かないシグナルと、自分の動作が原因のシグナルは扱わない。
+  - `signal()`の失敗は起動失敗。CGIの子ではexecveで既定に戻るため、追加の処理は不要(SIGPIPEだけ既存どおり戻す)。
+
 ## N9 リソース管理・クラッシュ防止 【tasugiya(主)/共, R:M, D:M, ★★★】
 
 - 「どんな状況でもクラッシュ禁止」(メモリ不足含む)への設計: 

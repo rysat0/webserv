@@ -208,6 +208,7 @@
 | CGIのSERVER_PORT | CGI-35: 複数のlistenで、それぞれの接続を受け付けたポート番号が10進数の文字列として渡されることを確認する。標準ポートも省略しない規則を確認し、変数の空文字列・省略がないことを確認する |
 | CGIのREMOTE_ADDR | CGI-36: 接続元のIPv4アドレスがドット区切りの10進数で渡され、ポート番号を含まないことを確認する。X-Forwarded-For等に異なる値があってもREMOTE_ADDRが変わらず、変数の空文字列・省略がないことを確認する |
 | accept直後の接続先情報取得失敗 | [接続先情報の取得失敗時の契約](../Requirements.md#getsockname-failure)に従い、新規接続だけgetsocknameの失敗を注入する。該当fdを一度だけ閉じ、Client生成・poll登録・Router呼び出し・応答送信が行われず、既存の接続と以後の正常な新規接続が処理されることを確認する。成功時は実際のローカルIPv4とポートがConnectionInfoに入ることを確認する |
+| SIGINT以外のシグナル | [2026-12-23合意](../Requirements.md#other-signals): CGI実行中・ファイル送信中に`kill`(SIGTERM)、Ctrl-\\(SIGQUIT)、`kill -HUP`を送り、それぞれSIGINTと同じ終了段階を経て終了コード0で終わり、コアダンプが出ず、valgrindでリーク・未closeのfdがないことを確認する。Ctrl-Zで停止後`fg`で再開して処理が続くことを確認する |
 | SIGINT後の終了段階 | [2026-12-23合意](../Requirements.md#sigint-shutdown): 無限ループのCGIを複数実行中にSIGINTを送り、すぐにSIGKILLが送られ、全ての子が回収されて(`ps`でゾンビが残らない)終了コード0で終わることを確認。CGIがない状態のSIGINTでは待たずに終了することを確認。終了段階でもコード上のpollが1か所であることを示せるようにする。waitpidが回収できない状態を試験用の差し替えで作り、50周(約5秒)でログを出して終了することを確認。いずれもvalgrindでリーク・未closeのfdがないことを確認する |
 | 1周あたりの時刻の取得 | [2026-12-23合意](../Requirements.md#clock-per-round): straceで`/proc/uptime`のopenが1周につき1回(CGI起動の周は+1回)であることを確認。多数の静的ファイル要求(siege)中も期限判定が働き、期限超過が最大1周分の遅れで検出されることを確認。`ulimit -n`でfdを枯渇させて計時を失敗させ、期限を持つ接続がすべて回収され、その後に新規接続を受け付けて回復することを確認する |
 | クラス宣言と周末削除 | [2026-12-23合意](../Requirements.md#class-declarations): stdin/stdoutの両方が通知された周にCGIが完了しても、無効なポインターを参照せず周末に削除されることをvalgrind・ASanで確認。多数の接続の追加・削除を繰り返しても、pollfdsとtargets_の対応がずれないことを確認。push_backの確保失敗を注入し、新規Clientのfdだけが閉じられることを確認する |

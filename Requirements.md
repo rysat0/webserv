@@ -221,7 +221,7 @@ C++98標準ライブラリと、上に列挙されたOS/POSIX等の外部関数�
 | chunked | **HTTP/1.1リクエストの復号は実装する**。chunkedレスポンスは生成しない |
 | ステータスコード | 主要コードを網羅的に実装(基本全部) |
 | デフォルト設定パス | `./conf/default.conf`(引数なし起動時に読む) |
-| シグナル処理 | `SIGPIPE` は `SIG_IGN` で無視(send失敗時はerrnoを見ず接続close)。`SIGINT` はフラグ方式で終了処理へ進み、処理中の要求は打ち切る(WF-01)。全fd close・全子の回収・全メモリ解放してから、mainのreturnで終了コード0で終了する([ST-05・07](#startup-procedure)) |
+| シグナル処理 | `SIGPIPE` は `SIG_IGN` で無視(send失敗時はerrnoを見ず接続close)。`SIGINT`(およびSIGTERM・SIGQUIT・SIGHUP、[SG-01](#other-signals))はフラグ方式で終了処理へ進み、処理中の要求は打ち切る(WF-01)。全fd close・全子の回収・全メモリ解放してから、mainのreturnで終了コード0で終了する([ST-05・07](#startup-procedure)) |
 | CGI環境変数 | CGI-27〜50・75〜83に従う。変数の一覧・設定値・転送規則は本書のCGI決定表、受け渡しAPIは03を参照 |
 | ConfigParser構成 | 1クラス(トークナイザとパーサーはprivate関数で分離) |
 | CGI状態の持ち方 | 独立クラス `CgiProcess`(fd→オブジェクトの対応表で引ける形) |
@@ -846,7 +846,7 @@ getsocknameが失敗したら、EventLoopが新規接続のfdを一度だけclos
 | ST-03 | 同じポートの複数起動 | SO_REUSEADDRを設定し、SO_REUSEPORTは使わない。同じIP:portで稼働中の別のwebservがあれば後から起動した側のbindが失敗し、ST-05のメッセージを出して終了コード1で終了する。先に起動した側には影響しない |
 | ST-04 | 引数 | 引数なしは`./conf/default.conf`、引数1個はそのパスを使う。引数2個以上、または空文字列の引数は使い方を表示して終了コード1とする |
 | ST-05 | 終了コードとメッセージ | 引数の誤り・設定エラー・listen作成失敗・シグナル設定の失敗は終了コード1(`EXIT_FAILURE`)。SIGINTを受けて終了処理を完了した場合は0。CGIの子の起動失敗は既存の127(CGI-121)。起動エラーはLoggerのレベル設定に関係なくstderrへ1行出す。listen作成失敗では、host:port・失敗した手順・`strerror(errno)`を含める |
-| ST-06 | 起動から終了までの順序 | (1) 引数の検証 → (2) `signal(SIGPIPE, SIG_IGN)`とSIGINTハンドラーの設定(`SIG_ERR`なら終了コード1) → (3) Configのparse → (4) EventLoopの生成と、boolを返す明示的な初期化関数によるlisten作成 → (5) pollfdsをlisten数分`reserve` → (6) ループ(先頭でSIGINTフラグを確認、PL-03) → (7) EventLoopをdeleteしてmainからreturn。listen作成はコンストラクターで行わず、途中失敗の後始末を通常のデストラクター経路と共通にする |
+| ST-06 | 起動から終了までの順序 | (1) 引数の検証 → (2) `signal(SIGPIPE, SIG_IGN)`と、SIGINT・SIGTERM・SIGQUIT・SIGHUPへの共通ハンドラーの設定(いずれかが`SIG_ERR`なら終了コード1、[SG-01・04](#other-signals)) → (3) Configのparse → (4) EventLoopの生成と、boolを返す明示的な初期化関数によるlisten作成 → (5) pollfdsをlisten数分`reserve` → (6) ループ(先頭でSIGINTフラグを確認、PL-03) → (7) EventLoopをdeleteしてmainからreturn。listen作成はコンストラクターで行わず、途中失敗の後始末を通常のデストラクター経路と共通にする |
 | ST-07 | 終了の方法 | どの経路でもmainまでreturnで戻り、`std::exit`を使わない。SIGINTはフラグ方式で終了処理へ進み、処理中の要求は打ち切る(WF-01)。全fdのclose・全子の回収(CGI-118)・全メモリの解放を行ってから終了コード0で終了する |
 
 根拠: 課題PDFは`./webserv [configuration file]`の形式、複数ポートでの待ち受け、どんな状況でもクラッシュ・予期しない終了をしないことを求める。評価シートは同じinterface:portを共有する2つのwebservの同時起動で一貫した動作を確認し、終了前のヒープの全解放を確認する。許可関数のうち文字列からIPへ変換できるのは`getaddrinfo`だけだが、glibcは数値ホスト名を[inet_aton(3)](https://man7.org/linux/man-pages/man3/inet_aton.3.html)と同じ規則で解釈し、先頭0の要素を8進数とする。この環境(glibc 2.39)でも`010.0.0.1`が`8.0.0.1`、`08.0.0.1`がエラーになり、十進数を受理するC-10と食い違うためST-02とする([getaddrinfo(3)](https://man7.org/linux/man-pages/man3/getaddrinfo.3.html)、[ip(7)](https://man7.org/linux/man-pages/man7/ip.7.html))。SO_REUSEADDRはそのアドレスでlisten中のソケットがない限りbindを許可するもので、TIME_WAIT中の再起動を可能にするが稼働中のlistenとの共有は許さない([socket(7)](https://man7.org/linux/man-pages/man7/socket.7.html))。この環境でも2つ目のbindは`Address already in use`で失敗した。bindの主な失敗はEADDRINUSE・EACCES・EADDRNOTAVAIL([bind(2)](https://man7.org/linux/man-pages/man2/bind.2.html))。errnoの禁止はread/write後の分岐についてであり、起動エラーの表示に`strerror`を使うことは許可関数の範囲内。mainからのreturnは自動変数を破棄してからexitを呼ぶのと同じだが(C++98 §3.6.1/5)、`exit`を直接呼ぶと自動変数は破棄されない(C++98 §18.3)ため、ST-07とする。128+Nの終了コードはシグナルで終了させられたプロセスの慣習であり([bash manual: Exit Status](https://www.gnu.org/software/bash/manual/html_node/Exit-Status.html))、SIGINTを捕捉して自ら終了する本設計では0とする。実装・試験は未完了。
@@ -876,7 +876,7 @@ getsocknameが失敗したら、EventLoopが新規接続のfdを一度だけclos
 | PL-03 | SIGINTの確認時期 | フラグは各周の先頭と、poll復帰直後(成功・失敗を問わず)に確認する。確認後poll開始前にSIGINTが届いた場合の遅れは、最大待ち時間100 ms(HTTP-70)の範囲として受け入れる |
 | PL-04 | 2回目のSIGINT | 終了処理中に再度SIGINTを受けても、フラグが立つだけで追加の動作はしない。CGI-118の終了処理はCGIの停止・回収で有限時間で終わるため、強制終了の経路は設けない。終了段階の上限は[SD-05](#sigint-shutdown)に従う |
 
-根拠: 課題PDFは単一poll・無期限ハング禁止・常時応答可能を求め、errno禁止はread/write後の規定である。pollの失敗原因はEINTR・ENOMEM・EFAULT・EINVAL([poll(2)](https://man7.org/linux/man-pages/man2/poll.2.html))で、EFAULTは誤り、EINVALは監視fd数が開いているfd数を超えないため設計上起きず、ENOMEMは一時的である。pollはハンドラーを持つシグナルで割り込まれると`SA_RESTART`にかかわらずEINTRで失敗する([signal(7)](https://man7.org/linux/man-pages/man7/signal.7.html))。ハンドラーを持つシグナルはSIGINTだけなので、フラグでSIGINTによる割り込みを判定できる。ハンドラーではフラグ設定だけを行う([signal-safety(7)](https://man7.org/linux/man-pages/man7/signal-safety.7.html))。確認とpollの間の競合を防ぐ`ppoll`は許可関数にない。sleep系の関数も許可関数にないため、失敗時に待って再試行する方式はとらない。実装・試験は未完了。
+根拠: 課題PDFは単一poll・無期限ハング禁止・常時応答可能を求め、errno禁止はread/write後の規定である。pollの失敗原因はEINTR・ENOMEM・EFAULT・EINVAL([poll(2)](https://man7.org/linux/man-pages/man2/poll.2.html))で、EFAULTは誤り、EINVALは監視fd数が開いているfd数を超えないため設計上起きず、ENOMEMは一時的である。pollはハンドラーを持つシグナルで割り込まれると`SA_RESTART`にかかわらずEINTRで失敗する([signal(7)](https://man7.org/linux/man-pages/man7/signal.7.html))。ハンドラーを持つシグナル(SIGINT・SIGTERM・SIGQUIT・SIGHUP、[SG-01](#other-signals))はすべて同じフラグを立てるので、フラグで終了要求による割り込みを判定できる。ハンドラーではフラグ設定だけを行う([signal-safety(7)](https://man7.org/linux/man-pages/man7/signal-safety.7.html))。確認とpollの間の競合を防ぐ`ppoll`は許可関数にない。sleep系の関数も許可関数にないため、失敗時に待って再試行する方式はとらない。実装・試験は未完了。
 
 <a id="http-network-boundary"></a>
 
@@ -2677,6 +2677,19 @@ private:
     // 読み取り中にヘッダー8 KiB・stdout全体8 MiBの上限を検査
 };
 ```
+
+<a id="other-signals"></a>
+
+### SIGINT以外のシグナル(2026-12-23合意)
+
+| ID | 項目 | 決定 |
+|---|---|---|
+| SG-01 | 終了処理へつなぐシグナル | SIGINT・SIGTERM・SIGQUIT・SIGHUPの4つに同じハンドラーを設定し、同じフラグを立てる。どれを受けてもSD-01〜07の終了段階へ進み、終了コード0で終わる。対象は通常の操作で外部から送られる終了シグナル(Ctrl-C・`kill`の既定・Ctrl-\・端末を閉じる)とする。QUITの処理中の要求を待つ終了とHUPの設定再読み込みは実装せず、即時終了(WF-01)と同じ扱いにする。本書のSIGINTの記述(PL・WF・AI・SD・ST)は4つのシグナルすべてに適用する |
+| SG-02 | フラグ名とPL-01の根拠 | フラグは`volatile sig_atomic_t g_stopRequested`のような汎用名とする(CD-06)。ハンドラーを持つシグナルはすべてこのフラグを立てるため、PL-01のフラグによる判定はそのまま成り立つ |
+| SG-03 | 対象外のシグナル | SIGKILL・SIGSTOPは捕捉できない。SIGTSTP・SIGCONT(停止と再開)とSIGCHLD(CGI-117)は既定のままとする。SIGUSR1・SIGUSR2・SIGALRM・SIGVTALRM・SIGPROFなど意図して送らないと届かないものと、SIGSEGV・SIGABRT・SIGXFSZなど自分の動作が原因で届くものは扱わない |
+| SG-04 | 設定の失敗とCGIの子 | 4つのいずれかの`signal()`が`SIG_ERR`を返したら起動失敗(終了コード1、ST-06)。CGIの子では追加の処理をしない。ハンドラーを設定したシグナルはexecveで既定の動作へ戻り、戻す必要があるのは既存のSIGPIPEだけ(CGI-117)。Ctrl-Cでプロセスグループ全体に届くSIGINTで子が終了しても、親は既存の回収経路で扱う |
+
+根拠: 評価は予期しない・制御されない終了を0点とし、課題PDFは終了前のヒープ解放を求める。SIGTERM・SIGHUPの既定動作は終了、SIGQUITは終了とコアダンプで([signal(7)](https://man7.org/linux/man-pages/man7/signal.7.html))、対処しないとCtrl-\で「Quit (core dumped)」と表示され、クラッシュと見なされるおそれがある。nginxはTERM・INTを即時終了、QUITを要求の完了を待つ終了、HUPを再読み込みとしている([Controlling nginx](https://nginx.org/en/docs/control.html))。execveはハンドラーを設定したシグナルを既定に戻し、無視したシグナルはそのまま引き継ぐ([execve(2)](https://man7.org/linux/man-pages/man2/execve.2.html))。Linux(glibc)の`signal()`はBSDの動作で、ハンドラーは呼び出し後も残る([signal(2)](https://man7.org/linux/man-pages/man2/signal.2.html))。実装・試験は未完了。
 
 <a id="sigint-shutdown"></a>
 
