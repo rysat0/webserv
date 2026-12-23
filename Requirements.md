@@ -891,7 +891,7 @@ getsocknameが失敗したら、EventLoopが新規接続のfdを一度だけclos
 | HTTP-67 | 応答後の切断(採用案) | 正常応答も413/417等の早期応答も、送信中の追加受信は8 KiBの固定バッファで読み捨て、解析・保存しない。全応答のsend完了後にshutdown(SHUT_WR)し、受信EOF確認済みならclose、未確認なら読み捨てを続けEOF/エラーまたは送信完了から1秒でcloseする。期限は受信で延長せず、shutdown失敗もclose。内部ClientにDRAININGを設け、待機中は送信データがないのでPOLLOUTを外す。1秒は応答到達・ACKを保証する値ではなく、実際の早期拒否/負荷試験で見直す |
 | HTTP-68 | 要求受信の期限 | accept成功から60秒以内に要求を完成させる。途中のバイト到着では延長しない。未完了のまま期限になった場合、1バイト以上受信済みなら408の応答経路へ進み、未受信の空接続なら応答なしでcloseする。未完了要求の保存/削除/CGI起動をしない。受信失敗/EOFが先に確定した場合はその切断方針を維持する |
 | HTTP-69 | 応答送信の期限 | 最終応答の送信バッファが準備できた時から60秒。部分sendで延長せず、未送信のまま期限になったらcloseし、別のエラー応答を送らない。CGI待機中にこの期限を適用せず、CGIは起動から10秒・延長なし・504を維持する。全送信後はHTTP-67の1秒を使う。これらは処理がEventLoopへ戻ってから検出する期限であり、同期ファイル処理の停止を防ぐ保証ではない |
-| HTTP-70 | 共通の経過時間(採用案) | CGI-124〜126のLinux /proc/uptimeの取得方法を通常接続にも使い、各周1回の有効な現在値を共有する。CGI起動直前の追加取得は維持。単一pollの待ち時間は通常接続だけの時も最大100 ms。通常の受信/送信/切断待ち、およびファイルタスクの計時で取得・解析失敗や値の逆行を検出したら、その接続を閉じ、計時なしで無期限に継続しない。CGI起動前/実行中の計時失敗は既存の500と停止/回収規則を維持する。使用可能な時計APIと断定せず、利用可否・精度・追加I/O負荷を実環境で検証する |
+| HTTP-70 | 共通の経過時間(採用案) | CGI-124〜126のLinux /proc/uptimeの取得方法を通常接続にも使い、各周1回の有効な現在値を共有する(取得回数・ファイルタスクの再確認の廃止は[TM-01〜05](#clock-per-round))。CGI起動直前の追加取得は維持。単一pollの待ち時間は通常接続だけの時も最大100 ms。通常の受信/送信/切断待ち、およびファイルタスクの計時で取得・解析失敗や値の逆行を検出したら、その接続を閉じ、計時なしで無期限に継続しない。CGI起動前/実行中の計時失敗は既存の500と停止/回収規則を維持する。使用可能な時計APIと断定せず、利用可否・精度・追加I/O負荷を実環境で検証する |
 | HTTP-71 | 通常ファイル処理(2026-11-16に保存方式も変更) | 静的ファイル/error_pageはClientが所有するFileReadTaskで読み、全量の読み取り・close成功後に応答を生成する。EventLoopの各周で各タスクに最大1回・最大8 KiBのreadを行い、未完了なら次の周へ戻す。readの正値は本文へ追加、0はEOF、負値は失敗。read後にerrnoで分岐せず、通常ファイルをpollへ登録しない。FileReadTaskとerror_pageの合意済みAPI・残件は下記を参照する。2026-11-16の合意でアップロード保存も全検証後にClient所有のFileWriteTaskで分割し、各周に各タスクのwriteを最大1回・最大8 KiB進める。未完了ならEventLoopへ戻す。全量のwriteとclose成功後だけ200を生成する。短い正のwriteは残量へ進め、0以下は失敗とし、write後のerrno分岐は行わない |
 | HTTP-72 | メモリと資源(採用案・2026-11-15更新) | 要求/CGI/一覧の既存上限を維持し、静的ファイル専用サイズ上限・独自の接続数上限・全体メモリ上限・件数による503を追加しない。HTTP-62〜64の保持・参照・swapを使い、確定した本文は送信完了まで必要な領域を保持し、その後に回収する。残る要求/送信バッファ等は不要時または接続破棄時に解放する。serialize時は元本文と生成文字列が一時的に共存し、全体メモリの一定上限は保証しない。接続処理でstd::bad_allocが起きたら、その接続の処理を中止し、fd・保持本文・送信バッファを回収してcloseする。500の再生成や追加確保を伴う復旧を行わず、ほかの接続を継続する。関連CGIは既存の停止/回収へ進める。他の例外を一律に同じ扱いへ変更する合意ではない。これだけでOSによる強制終了を防げるとはせず、負荷試験で資源量と回収を確認する |
 | HTTP-73 | ログ形式 | Loggerは[LEVEL] messageとし、暦日時を出力しない。ファイル出力なし・レベルによる絞り込みを維持する。/proc/uptimeをDateや暦日時へ流用せず、DateのHTTP-56の暫定案とは区別する |
@@ -1514,6 +1514,8 @@ error_pageの読み取りが期限に達した場合は、タスクをcancelし�
 
 ### ファイルタスクのstep前後の期限確認(2026-11-18合意)
 
+2026-12-23更新: 期限の確認にはその周の共通値`now_`を使い、時刻を取り直さない([TM-01](#clock-per-round))。下記5.のIN_PROGRESS復帰後の再確認は廃止し、次の周の1.の確認に任せる。
+
 静的ファイル読み取り・error_page読み取り・アップロード保存で、次の順序を使う。
 
 1. stepを呼ぶ前に期限を確認する。期限に達していればstepを呼ばず、用途別の期限超過処理へ進む。
@@ -1530,7 +1532,7 @@ error_pageの読み取りが期限に達した場合は、タスクをcancelし�
 
 ### ファイルタスクのstart復帰時の期限確認(2026-11-18合意)
 
-Clientはstart直前の開始時刻を基準に、start成功後すぐに時刻を再確認する。静的読み取り・error_page読み取り・保存のいずれも、開始準備とopenを含む経過時間が期限に達していたら、stepを呼ぶ前にタスクをcancelし、用途別の期限超過処理へ進む。空ファイルの開始成功もこの確認を行う。
+2026-12-23更新: 開始時刻はその周の`now_`とし、start成功直後の時刻の取り直しと再確認は廃止して次の周のstep前の確認に任せる([TM-01・02](#clock-per-round))。以下は更新前の契約として残す。Clientはstart直前の開始時刻を基準に、start成功後すぐに時刻を再確認する。静的読み取り・error_page読み取り・保存のいずれも、開始準備とopenを含む経過時間が期限に達していたら、stepを呼ぶ前にタスクをcancelし、用途別の期限超過処理へ進む。空ファイルの開始成功もこの確認を行う。
 
 期限内なら既存の開始成功経路へ進む。アップロードの元のHttpRequest本文の解放は、start成功後に行う既存の契約を維持し、期限内の保存ではstepを進める前に済ませる。開始成功直後に期限超過となった場合はタスクを回収してエラー応答経路へ進む。
 
@@ -2676,6 +2678,20 @@ private:
 };
 ```
 
+<a id="clock-per-round"></a>
+
+### 1周あたりの時刻の取得(2026-12-23合意)
+
+| ID | 項目 | 決定 |
+|---|---|---|
+| TM-01 | 取得回数 | `/proc/uptime`の取得は、各周のpoll復帰直後の1回(EventLoop全体の期限確認の1.の前)と、既存どおりCGIのfork直前の1回(CGI-125)だけとする。受信・送信・切断待ち・CGI・ファイルタスク・acceptの休止(AC-04)の判定はすべてその周の共通値`now_`で行う。ファイルタスクのstart成功直後とstepのIN_PROGRESS復帰後の再確認は廃止し、次の周のstep前の確認に任せる。期限を超えて進む量は最大1周分(step 1回)とし、COMPLETEDを優先する既存規則は維持する |
+| TM-02 | 段階の開始時刻 | Clientの`phaseStartedAt_`(CD-04)には、accept・送信バッファの準備・タスクの開始・DRAININGへの移行を行った周の`now_`を入れる。CGIの開始値は既存どおりfork直前の取得値とする |
+| TM-03 | 逆行の判定 | 前の周の`now_`より小さい値だけを逆行とする。同じ値は正常とする |
+| TM-04 | 取得失敗 | 既存の方針を維持し、期限を持つ各オブジェクトがそれぞれの計時失敗の契約に従う(接続はCLOSING、CGIは500、acceptの休止は行わない)。1周1回の取得のため、1回の失敗は期限を持つ全接続に及ぶ。fd枯渇によるopen失敗では接続の回収でfdが解放され回復する |
+| TM-05 | 時刻の型 | CGI-124どおり`double`(秒)とする |
+
+根拠: 課題PDFは無期限のハングを禁止し、負荷試験での可用性を求めるが、計時の手段は指定しない。`/proc/uptime`の値は小数第2位(10 ms刻み)までで([proc_uptime(5)](https://man7.org/linux/man-pages/man5/proc_uptime.5.html))、マイクロ秒単位で終わる通常ファイルのopen・8 KiBのreadの直後に取り直してもほぼ同じ値となり、判定は変わらない。1回の取得はopen・read・closeの3回のシステムコールで、lseek・preadは許可関数にないため開いたままの再読み込みもできない。確認のたびに取得すると1周で最大「4×ファイルタスク数+1」回となり、多数の静的ファイル要求を受ける負荷試験で無駄が大きい。doubleの有効桁数は約15桁で、uptimeと10.0秒等の比較に十分である。実装・試験は未完了。
+
 <a id="class-declarations"></a>
 
 ### EventLoop・Client・CgiProcessの宣言の具体化(2026-12-23合意)
@@ -2689,7 +2705,7 @@ private:
 | CD-05 | Clientの入口関数 | `startFileRead`・`startFileWrite`・`startAutoindex`・`beginWaitingCgi`・`prepareResponse`・`prepareResponseBySwap`(PD-01)、`handleEvent(revents, now)`、`stepTask(now)`(進めたらtrue)、`checkDeadline(now)`、`pollEvents()`(状態とrecvEof_から監視イベントを返す)、`state`・`fd`・`markClosing`・`request`・`connection`・`server`。タスクの開始失敗は既存どおりClient内でmakeErrorへ変換する |
 | CD-06 | EventLoopのメンバー | `const Config& config_`・`Router router_`・`CgiExecutor executor_`・`listens_`・`listenResumeAt_`(AC-04)・`clients_`・`cgis_`・`pollfds_`・`targets_`・`now_`(各周の共通時刻)・`acceptFailing_`・`pollFailing_`(初回だけのログ)。関数は`init`(ST-06)・`run`・`processRequest`・`startCgi`・`finishCgi`(PD-04)・`stepFileTasks`・`removeFinished`(Client・CgiProcessの周末削除)・`shutdown`(SIGINT、論点11)と、処理単位をtry/catchで囲む共通ヘルパー(EX-01)。SIGINTのフラグは`volatile sig_atomic_t`のファイルスコープ変数とし、ハンドラーと読み出し関数を同じ.cppに閉じ込める |
 
-時刻の型は論点10で確定する(上記の`now`は仮に`unsigned long`とする)。
+時刻の型は[TM-05](#clock-per-round)により`double`(秒)とする。上記の宣言例の`unsigned long now`は`double now`と読み替える。
 
 根拠: 課題PDF(Version 24.1)はC++98準拠と外部ライブラリ・Boostの禁止を定めるが、friendを禁止していない。評価シートにも規定はなく、friendはC++98の言語機能である。Configでも同じ確認のうえConfigParserをfriendとしている(05の構築方法)。vectorは再確保で要素への参照・イテレーターが無効になり、eraseは削除位置以降を無効にする(C++98 [lib.vector.modifiers])が、要素がポインターなら指す先のオブジェクトは移動しない。pollfdはfd・events・reventsだけを持つため、対象オブジェクトとの対応は別に持つ([poll(2)](https://man7.org/linux/man-pages/man2/poll.2.html))。シグナルハンドラーではフラグの設定だけを行う([signal-safety(7)](https://man7.org/linux/man-pages/man7/signal-safety.7.html))。実装・試験は未完了。
 

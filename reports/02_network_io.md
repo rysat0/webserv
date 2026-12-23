@@ -146,6 +146,10 @@ HTTP/1.2〜1.9の要求はHTTP/1.1と同じ規則で扱う(HTTP-04)。受信し�
 - 計時元の利用可否・精度・追加I/O負荷とslowlorisへの期限適用は未検証。期限はEventLoopで検出するため、同期ファイル処理でループが止まる問題の解決にはならない。
 - clock_gettimeは使用不可。C++98標準ライブラリと一覧外のOS関数を区別する(Requirements §4)。std::removeの採用によって経過時間の取得方法やDate生成の設計を変更したとは扱わず、DateはHTTP-56の暫定案、ログはHTTP-73の[LEVEL] messageとし、経過時間と暦日時を区別する。
 
+- **合意済み(TM-01〜05・2026-12-23)**: 正本は [Requirementsの1周あたりの時刻の取得](../Requirements.md#clock-per-round)。
+  - `/proc/uptime`の取得は各周のpoll復帰直後の1回と、CGIのfork直前の1回だけ。すべての期限判定はその周の共通値`now_`で行い、ファイルタスクのstart直後・step後の再確認は廃止する(超過は最大1周分)。値は10 ms刻みのため、直後に取り直しても判定はほぼ変わらない([proc_uptime(5)](https://man7.org/linux/man-pages/man5/proc_uptime.5.html))。
+  - 段階の開始時刻はその周の`now_`。逆行は前の周より小さい場合だけ。取得失敗は既存の計時失敗の契約に従い、1回の失敗が期限を持つ全接続に及ぶ。時刻の型は`double`(秒)。
+
 ## N8 シグナル 【tasugiya, R:M, D:S, ★★】
 
 - `signal()` のみ許可(`sigaction` は許可外)。ハンドラ内で安全にできること(**`volatile sig_atomic_t` フラグ設定のみ**)。
