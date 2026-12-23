@@ -114,7 +114,7 @@ symlinkを置かない運用前提はC-26、CGIのファイル・パス検証は
 
 ## C10 CGIとイベントループの統合 【共, R:M, D:M, ★★★】
 
-- CGI状態を独立した `CgiProcess` に持たせ、EventLoopが **fd→オブジェクトの対応表**で引くことは決定済み。`Client::WAITING_CGI` は状態設計案。Clientとの関連付けやポインターの寿命管理はCGI-99〜106で合意済み(C12)。
+- CGI状態を独立した `CgiProcess` に持たせ、EventLoopが **fd→オブジェクトの対応表**で引くことは決定済み。`Client::WAITING_CGI` はClientの状態として合意済み。Clientとの関連付けやポインターの寿命管理はCGI-99〜106で合意済み(C12)。
 - 複数のfd(CGIのstdin書込/stdout読取)を毎周のpollfd再構築で扱う方法。
 - **失敗パターンの網羅**: execve失敗、CGIがすぐ終了、出力なし、出力途中でクライアント切断、タイムアウト(10秒→kill→504)、巨大出力(上限)、子が書込を詰まらせる、複数同時実行。アプリケーション独自のCGI同時実行数上限は設けず、pipe/fork失敗は500として後始末する(C12)。
 - CGI結果のHttpResponseへの変換はrysatoのRouter::parseCgiOutput、即時応答/CGI要求の区別はRouter::routeが担当する(CGI-91〜98確定)。所有権・寿命はCGI-99〜106で確定済み。後始末はCGI-107〜118で確定済み。起動失敗検出・計時は項目9/10の現時点の採用案、エラー適用境界はCGI-128〜135の確定規則に従う。
@@ -473,7 +473,7 @@ CgiRequest/CgiResultの所有権・コピー/参照・envpへの変換と寿命�
 
 | データ・資源 | 所有者と保持期間 |
 |---|---|
-| CgiRequest | Routerを呼ぶ側(EventLoop)が一時的な値として持つ。route完了からstartが返るまで保持し、その後は破棄できる。startは親側でrequestへの参照・ポインターを保存しない |
+| CgiRequest | Routerを呼ぶ側(EventLoop。呼び出し側は[PD-01](../Requirements.md#processing-dispatch)で具体化、rysato確認待ち)が一時的な値として持つ。route完了からstartが返るまで保持し、その後は破棄できる。startは親側でrequestへの参照・ポインターを保存しない |
 | CGIの入力本文 | start内でCgiProcessのstd::stringへコピーする。入力全体と書き込み済み位置(size_t)を保持し、部分書き込みごとに位置だけ進める。送信完了または打ち切りで不要になったら空stringとのswapでバッファを解放する |
 | Python/script/cwd・環境変数 | CgiRequestのstring/vectorが所有する。fork前にargv/envpのポインター配列を作る。子ではfork時のメモリをexecveの成功または起動失敗による終了まで保持し、親はstartが返れば一時データを解放できる。CgiProcessに環境変数のコピーを持たせない |
 | stdout蓄積 | CgiProcessが所有する。takeResultがtrueを返す時、成功ならstringのswapでCgiResultへ移す。失敗なら部分出力を破棄し、空のstdoutDataとエラーコードを返す |

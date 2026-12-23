@@ -94,6 +94,12 @@ HTTP/1.2〜1.9の要求はHTTP/1.1と同じ規則で扱う(HTTP-04)。受信し�
 - EOFと子の終了の両方を確認してからHTTP応答を生成する。子が終了しただけで未読出力を捨てず、EOFだけで処理完了にもしない。ブラウザへの逐次転送はしない。
 - CGI出力にContent-Lengthがあっても上記の完了条件を使う。本文の実長との照合を行い、不一致は502。指定がなければ実長からHTTP応答の長さを生成する。204等の本文・Content-Lengthを禁止するHTTP規則は維持する。
 
+- **tasugiya合意・rysato確認待ち(PD-01〜05・2026-12-23)**: 正本は [Requirementsのrouteとcgi起動の呼び出し側](../Requirements.md#processing-dispatch)。
+  - routeはEventLoopの`processRequest(Client&)`が呼び、結果に応じてClientの入口関数(`prepareResponseBySwap`・各タスクの開始)を呼ぶ。CGI_REQUIREDはEventLoopがCgiProcessを生成・登録してstartする。ClientはRouter・CgiExecutorに依存しない。
+  - PROCESSINGは要求が完成した同じClientイベントの中で処理する一時的な状態とし、そのままpollに入らない。
+  - CGI完了時はEventLoopがtakeResult → (errorStatus非0ならmakeError、0ならparseCgiOutput、失敗は502) → `prepareResponseBySwap` → 関連付け解除とdeleteの順に進める。
+  - ClientからCgiProcessを引く対応は持たず、Clientの削除時にCGIの管理表を線形探索する(関連付けはCgiProcess側のポインター1か所)。
+
 ## N5 errno禁止制約下のエラー処理方針 【tasugiya(主)/共, R:M, D:M, ★★★】
 
 課題要件: **read/write(recv/send)後に errno を見て挙動を変えてはならない**。違反は0点扱い。

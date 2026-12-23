@@ -813,6 +813,28 @@ EventLoopはaccept直後、Clientの生成とpollへの登録より前にgetsock
 
 getsocknameが失敗したら、EventLoopが新規接続のfdを一度だけcloseする。Clientの生成、poll登録、要求解析、HTTP応答の生成は行わず、既存の接続と待ち受けの処理を続ける。この分岐はacceptした接続の情報取得に適用する(C-28・CGI-35・37・93)。
 
+<a id="processing-dispatch"></a>
+
+### routeとCGI起動の呼び出し側(2026-12-23 tasugiya合意・rysato確認待ち)
+
+本節はtasugiyaの合意であり、rysatoの確認後に確定とする。rysato側の公開API(route・parseCgiOutput・makeError)は変更しない。
+
+| ID | 項目 | 決定 |
+|---|---|---|
+| PD-01 | routeの呼び出し側 | EventLoopが調停する。要求の完成(またはERROR)後、EventLoopのprivate関数`processRequest(Client&)`が、ERRORならmakeError(code)、それ以外は`router_.route(...)`を呼ぶ。RESPONSE_READYは`prepareResponseBySwap`、FILE_READ/FILE_WRITE/AUTOINDEX_REQUIREDはClientのタスク開始用の入口関数、CGI_REQUIREDはEventLoop自身がCgiProcessを生成・登録してCgiExecutor::startを呼ぶ。タスクの開始失敗をmakeErrorへ変換する処理とその後の遷移は、既存どおりClient内で行う。ClientはRouter・CgiExecutorに依存しない |
+| PD-02 | PROCESSINGの処理時期 | 受信で要求が完成した同じClientイベントの処理単位(EX-01)の中で、直ちに`processRequest`を呼ぶ。PROCESSINGは周をまたいで残らない一時的な状態とし、PROCESSINGのままpollに入らない。このためPROCESSING中のPOLLIN監視は不要 |
+| PD-03 | CGI開始の結果 | startが0ならClientをWAITING_CGIへ進め、CgiProcessに対応先Clientを関連付ける(CGI-105)。非0なら作成済みのCgiProcessを既存の失敗経路(CGI-127)で後始末し、そのコードのmakeErrorを`prepareResponseBySwap`へ渡す(CGI-128) |
+| PD-04 | CGI完了後の流れ | CGIイベントの処理単位の中で、`takeResult`がtrueになったら(CGI-107により子の回収とstdoutのEOFを確認済み)、(1) 関連付けがNULL(切断済み)なら結果を破棄する(CGI-105)。(2) errorStatus≠0ならmakeError(errorStatus)、0なら`router_.parseCgiOutput`を呼び、失敗ならmakeError(502)。(3) `client->prepareResponseBySwap(resp)`でWAITING_CGIからWRITING_RESPONSEまたはerror_page読み取りへ進める。(4) 関連付けを外してCgiProcessをdeleteする。CgiRequest・CgiResultはEventLoopの一時的な値とする(CGI-99・104) |
+| PD-05 | ClientからCgiProcessの特定 | 関連付けはCgiProcess側の非所有ポインター(CGI-105)の1か所だけとし、Clientにポインターや対応表を持たせない。CLOSINGのClientを周末に削除する際、EventLoopがCGIの管理表を線形探索して`proc->client == c`のCgiProcessを見つけ、関連付けを外してCGI-108の中止処理を行う |
+
+根拠: 課題PDFは呼び出し関係を指定しないため、既存の所有関係に合わせて決める。Router(HTTP-63)とCgiProcess(CGI-105・106)はEventLoopが所有し、CgiRequest・CgiResultの保持者もEventLoopとしている(CGI-99・104)。所有者と呼び出し側を一致させると、Clientの依存がHttpRequest・HttpResponse・各タスクに限られ、依存が一方向になる。PROCESSINGを一時的な状態とすることで、要求の完成から応答準備までをEX-01の1つの捕捉単位に収める。CGIの出力を検証してHTTP応答へ変換するのはサーバーの責任である([RFC 3875 §6](https://www.rfc-editor.org/rfc/rfc3875.html#section-6))。CgiProcessの探索は削除時だけで、対象は実行中のCGIの数に限られる。関連付けを1か所に保つことで、双方向のポインターの不整合を避ける。実装・試験は未完了。
+
+#### rysatoへの確認事項(要約)
+
+- **何が変わるか**: これまで「ClientがPROCESSINGでRouterを呼ぶ」と読める記述(本書の[READING_FILEの基本遷移](#client-file-read-state)の表など)と、「Routerを呼ぶ側(EventLoop)」とする03のCGI-99が食い違っていた。EventLoopが呼ぶ形に統一する。
+- **rysato側への影響**: route・parseCgiOutput・makeError・prepareErrorPage・finishErrorPageの宣言と動作は変更しない。CGI-128の順序(errorStatus非0はmakeError、0はparseCgiOutput、失敗は502)もそのまま。変わるのは呼び出し側の記述だけ。
+- **確認したい点**: (1) routeの呼び出し側をEventLoopとしてよいか。(2) 要求解析のERRORをEventLoopがmakeError(code)へ変換してよいか。(3) parseCgiOutputをEventLoopから呼ぶ前提で、Routerの寿命(EventLoop内に1個、HTTP-63)に追加の要求がないか。
+
 <a id="startup-procedure"></a>
 
 ### 起動処理と終了コード(2026-12-23合意)
@@ -912,9 +934,9 @@ FileReadRequestは絶対パスのpathと配信用contentTypeを持つ。RouteRes
 
 Clientに通常ファイル読み取り中を示すREADING_FILEを追加する。HttpRequestの公開State(INCOMPLETE/COMPLETE/ERROR)とFileReadTaskの結果は別のものであり、これらへClientの状態名を追加しない。
 
-完成した要求をPROCESSINGでRouterへ1回だけ渡し、結果に応じて次へ進む。
+完成した要求をPROCESSINGでRouterへ1回だけ渡し、結果に応じて次へ進む。routeを呼ぶのはEventLoopで、結果に応じてClientの入口関数を呼ぶ([PD-01〜02](#processing-dispatch)、rysato確認待ち)。
 
-| Routerの結果 | Clientの処理・次の状態 |
+| Routerの結果 | EventLoopの呼び出しとClientの次の状態 |
 |---|---|
 | RESPONSE_READY | 有効な応答を共通のerror_page準備経路へ渡す。読み取り待ちが不要で本文確定済みならserializeし、WRITING_RESPONSEへ進む。error_page読み取り時の詳細遷移は別途設計 |
 | CGI_REQUIRED | 既存のCGI起動経路へ進み、開始成功後はWAITING_CGIで待つ。開始失敗は既存のエラー処理へ進む |
