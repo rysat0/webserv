@@ -835,6 +835,40 @@ getsocknameが失敗したら、EventLoopが新規接続のfdを一度だけclos
 - **rysato側への影響**: route・parseCgiOutput・makeError・prepareErrorPage・finishErrorPageの宣言と動作は変更しない。CGI-128の順序(errorStatus非0はmakeError、0はparseCgiOutput、失敗は502)もそのまま。変わるのは呼び出し側の記述だけ。
 - **確認したい点**: (1) routeの呼び出し側をEventLoopとしてよいか。(2) 要求解析のERRORをEventLoopがmakeError(code)へ変換してよいか。(3) parseCgiOutputをEventLoopから呼ぶ前提で、Routerの寿命(EventLoop内に1個、HTTP-63)に追加の要求がないか。
 
+<a id="poll-events-table"></a>
+
+### fd・状態ごとの監視イベント(2026-12-23合意)
+
+`Client::pollEvents()`(CD-05)とEventLoopのpollfds再構築(CD-02)の仕様とする。
+
+**Clientのソケット**
+
+| 状態 | 受信EOF前のevents | 受信EOF後のevents | POLLHUPのみ | POLLERR/POLLNVAL | 根拠 |
+|---|---|---|---|---|---|
+| READING_REQUEST | POLLIN | (EOFで破棄してclose) | recvで読み切り0を確認する | close | HTTP-66 |
+| PROCESSING | (pollに入らない) | — | — | — | PD-02 |
+| WAITING_CGI・READING_FILE・WRITING_FILE・GENERATING_AUTOINDEX | POLLIN(読み捨て) | 0(登録は残す、PE-01) | CLOSING | CLOSING | DC-01〜03・CGI-113/114 |
+| WRITING_RESPONSE | POLLOUT \| POLLIN(読み捨て) | POLLOUT | 送信を続け、sendの失敗でclose | close | HTTP-65・67 |
+| DRAINING | POLLIN(読み捨て) | (すぐclose) | recvで0を確認する | close | HTTP-67 |
+| CLOSING | (登録しない) | — | — | — | — |
+
+**その他のfd**
+
+| fd | events | 異常時 |
+|---|---|---|
+| listen | POLLIN。休止中(AC-04)と終了段階では登録しない | POLLERR/POLLNVALはacceptの失敗と同じく100 ms休止し、連続の初回だけログ(PE-03) |
+| CGI stdin | 未送信の本文がある間はPOLLOUT。送り終えたら閉じる | POLLERR/POLLNVALは502(CGI-112) |
+| CGI stdout | EOFまでPOLLIN | POLLHUPはreadで0を確認する。POLLERR/POLLNVALは502 |
+| ログ(fd 2) | バッファが空でないときだけPOLLOUT | 出力を止める(LG-01) |
+
+| ID | 項目 | 決定 |
+|---|---|---|
+| PE-01 | 受信EOF後の登録 | 待機中の状態(WAITING_CGI・READING_FILE・WRITING_FILE・GENERATING_AUTOINDEX)で受信EOFを記録した後も、events=0でpollfdsに登録したままにする。RSTによるPOLLERR/POLLHUPですぐCLOSINGへ進め、CGI・ファイルタスクを早く中止する(CGI-113) |
+| PE-02 | 読み捨てと送信の重なり | WRITING_RESPONSEでPOLLINとPOLLOUTが同じ周に通知されたら、recv(読み捨て)1回とsend 1回の両方を行う(HTTP-65)。recvを先に行い、EOF・RSTを先に知る |
+| PE-03 | listenの異常通知 | listen fdのPOLLERR/POLLNVALはAC-04のacceptの失敗と同じく扱い、100 ms休止と初回だけのログで空回りを防ぐ |
+
+根拠: 課題PDFはpollで読み取りと書き込みを同時に監視し、準備通知のないI/Oを禁止する。POLLERR・POLLHUP・POLLNVALはeventsに指定しなくても常に通知される([poll(2)](https://man7.org/linux/man-pages/man2/poll.2.html))。LinuxのTCPでは相手のFINだけではPOLLHUPにならず(POLLIN・POLLRDHUP)、両方向の終了またはRSTでPOLLHUPとなり、RSTではPOLLERRも通知される(カーネルの[tcp_poll](https://github.com/torvalds/linux/blob/master/net/ipv4/tcp.c))。このためPE-01で空回りは起きない。POLLOUTは送信バッファに空きがある間は通知され続けるため、送るものがない状態では指定しない。実装・試験は未完了。
+
 <a id="file-type-check"></a>
 
 ### 読み取り対象のファイル種別の確認(2026-12-23合意)

@@ -76,6 +76,10 @@ HTTP/1.2〜1.9の要求はHTTP/1.1と同じ規則で扱う(HTTP-04)。受信し�
 
 **資料化する内容**: 「fdの種類(listen/client/CGI stdin/CGI stdout)× 状態 × 監視するイベント」の対応表。毎周の再構築ロジックの仕様の根拠になる。
 
+- **合意済み(PE-01〜03・2026-12-23)**: 正本は [Requirementsのfd・状態ごとの監視イベント](../Requirements.md#poll-events-table)。Clientの状態・listen・CGIパイプ・ログのfdごとに、eventsと異常時の扱いを一覧にした。`Client::pollEvents()`の仕様になる。
+  - 待機中の状態では受信EOF後もevents=0で登録を残し、RSTのPOLLERR/POLLHUPですぐ中止する。POLLERR/POLLHUP/POLLNVALは指定しなくても常に通知され([poll(2)](https://man7.org/linux/man-pages/man2/poll.2.html))、LinuxではFINだけではPOLLHUPにならないため空回りしない。
+  - WRITING_RESPONSEで読み捨てと送信が重なったら、recvを先に、両方を1回ずつ行う。listenのPOLLERR/POLLNVALはacceptの失敗と同じく100 ms休止する。PROCESSINGとCLOSINGは登録しない。
+
 ## N4 ノンブロッキングI/Oとバッファ 【tasugiya(主)/共, R:L, D:L, ★★★】
 
 **理解すべきこと**
