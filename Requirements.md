@@ -2736,6 +2736,18 @@ private:
 
 根拠: 評価シートは単一のpollをmain loopに置くことを確認し、課題PDFは予期しない終了の禁止と終了前のヒープ解放を求める。SIGKILLは捕捉・無視できず([signal(7)](https://man7.org/linux/man-pages/man7/signal.7.html))、送れば子はほぼすぐ終了するが、割り込み不能なスリープ中は遅れ得る。WNOHANG付きwaitpidの失敗は実質ECHILDとEINVAL(options誤り)であり、親が先に終了した子はinit(またはsubreaper)に引き取られて回収される([wait(2)](https://man7.org/linux/man-pages/man2/waitpid.2.html))。`poll(NULL, 0, 100)`はfdが0個でもタイムアウトまで待って0を返すことをこの環境で確認した([poll(2)](https://man7.org/linux/man-pages/man2/poll.2.html))。sleep系の関数は許可関数にない。実装・試験は未完了。
 
+<a id="type-details"></a>
+
+### 型の細部(2026-12-23合意)
+
+| ID | 項目 | 決定 |
+|---|---|---|
+| TY-01 | portの型と変換 | `ServerConfig::getPort()`の`int`と`ConnectionInfo::serverPort`の`unsigned short`はそのまま維持する。変換はST-02のlistenソケット作成の1か所だけで、`htons(static_cast<unsigned short>(server.getPort()))`と明示的にキャストする。`serverPort`はgetsocknameの結果を`ntohs`で戻して設定し、ServerConfigの値から変換しない(C-28) |
+| TY-02 | ServerConfigの持ち方 | ServerSocketとClientは`const ServerConfig&`の参照メンバーで持ち、コンストラクターで初期化する。Clientはaccept元のServerSocketから受け取る。CD-04の`server_`もこれに従う |
+| TY-03 | その他の型 | fdは`int`、バッファの長さ・送信位置は`std::size_t`、時刻は`double`(TM-05)。IPv4の文字列化は、getsockname・acceptで得た32ビット値を`ntohl`で戻し、4つの十進数を手作業で並べる(CGI-93) |
+
+根拠: `htons`・`ntohs`は`uint16_t`を受け取り・返す([byteorder(3)](https://man7.org/linux/man-pages/man3/byteorder.3.html))。intからの暗黙の変換は`-Wall -Wextra`では警告されないが、明示的なキャストで変換箇所を示す。参照メンバーはコンストラクターでの初期化が必須でNULLにならず、所有しない・必ず存在する関係を表す。代入はできなくなるが、ServerSocket・Clientはコピー禁止のため影響しない。`const Config`内のvectorは起動後に要素を追加しないため、要素のアドレスは変わらない(C++98 [lib.vector.modifiers]、C-42)。実装・試験は未完了。
+
 <a id="clock-per-round"></a>
 
 ### 1周あたりの時刻の取得(2026-12-23合意)
@@ -2759,7 +2771,7 @@ private:
 | CD-01 | 管理コンテナ | listen・Client・CgiProcessはいずれも`std::vector<T*>`でEventLoopが所有する。周末削除はvectorの詰め直しで行う。新規Clientは`new Client` → `clients_.push_back`の順とし、push_backの`bad_alloc`ではそのClientをdeleteする(デストラクターがfdを閉じる、AC-03) |
 | CD-02 | pollfdsの添字と対象 | `pollfds_`と同じ順の`std::vector<PollTarget> targets_`を毎周再構築する。PollTargetは種類(LISTEN/CLIENT/CGI_IN/CGI_OUT/LOG)とポインターを持つ(LOGは[LG-01](#logger-output)のfd 2)。これを決定事項の「fd→オブジェクトの対応表」の具体化とする。1つのCgiProcessがstdin/stdoutの2要素を持つため、CgiProcessもその場でdeleteせず完了の印を付け、Clientと同じく周末に削除する(PD-04を更新) |
 | CD-03 | CgiProcessの公開API | `stdinFd`・`stdoutFd`(閉じたら-1)、`handleStdin`・`handleStdout`(準備通知後に各1回)、`checkDeadline`(10秒超過でabort(504))、`abort(code)`(最初の理由を保持し、パイプを閉じ、未回収ならSIGKILL、CGI-108)、`tryReap`(WNOHANG、CGI-109)、`takeResult`(既存)、`isFinished`(回収済みかつfdなし)、`client`・`attachClient`・`detachClient`。pid・fd・本文・開始時刻は`friend class CgiExecutor`としてstartが設定し、設定用の公開関数を設けない。1回のread/writeの大きさは論点15で決める |
-| CD-04 | Clientのメンバー | `fd_`・`state_`・`HttpRequest request_`・`pendingResponse_`・ヘッダー送信バッファと送信位置・`fileTask_`・`fileWriteTask_`・`autoindexTask_`・`recvEof_`(DC-02)・`ConnectionInfo conn_`・`const ServerConfig* server_`・`phaseStartedAt_`を持つ。期限の起点は`phaseStartedAt_`の1つとし、状態から上限を決める(受信・ファイル/一覧タスク・送信は60秒、DRAININGは1秒、WAITING_CGIはCgiProcess側の10秒) |
+| CD-04 | Clientのメンバー | `fd_`・`state_`・`HttpRequest request_`・`pendingResponse_`・ヘッダー送信バッファと送信位置・`fileTask_`・`fileWriteTask_`・`autoindexTask_`・`recvEof_`(DC-02)・`ConnectionInfo conn_`・`const ServerConfig& server_`(参照メンバー、[TY-02](#type-details))・`phaseStartedAt_`を持つ。期限の起点は`phaseStartedAt_`の1つとし、状態から上限を決める(受信・ファイル/一覧タスク・送信は60秒、DRAININGは1秒、WAITING_CGIはCgiProcess側の10秒) |
 | CD-05 | Clientの入口関数 | `startFileRead`・`startFileWrite`・`startAutoindex`・`beginWaitingCgi`・`prepareResponse`・`prepareResponseBySwap`(PD-01)、`handleEvent(revents, now)`、`stepTask(now)`(進めたらtrue)、`checkDeadline(now)`、`pollEvents()`(状態とrecvEof_から監視イベントを返す)、`state`・`fd`・`markClosing`・`request`・`connection`・`server`。タスクの開始失敗は既存どおりClient内でmakeErrorへ変換する |
 | CD-06 | EventLoopのメンバー | `const Config& config_`・`Router router_`・`CgiExecutor executor_`・`listens_`・`listenResumeAt_`(AC-04)・`clients_`・`cgis_`・`pollfds_`・`targets_`・`now_`(各周の共通時刻)・`acceptFailing_`・`pollFailing_`(初回だけのログ)。関数は`init`(ST-06)・`run`・`processRequest`・`startCgi`・`finishCgi`(PD-04)・`stepFileTasks`・`removeFinished`(Client・CgiProcessの周末削除)・`shutdown`(SIGINT、論点11)と、処理単位をtry/catchで囲む共通ヘルパー(EX-01)。SIGINTのフラグは`volatile sig_atomic_t`のファイルスコープ変数とし、ハンドラーと読み出し関数を同じ.cppに閉じ込める |
 

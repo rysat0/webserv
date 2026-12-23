@@ -55,7 +55,8 @@ HTTP/1.2〜1.9の要求はHTTP/1.1と同じ規則で扱う(HTTP-04)。受信し�
   - **確定(C-12)**: 同一IPv4:portの重複は設定エラーで起動中止。`0.0.0.0:8080` と `127.0.0.1:8080` のような同じポートでの全IPv4/特定IPの競合も拒否する。listen省略時も既定値を補完してから検証する。
   - 異なる特定IPv4アドレス同士は同じポートを設定できる。実際にbindできるかは起動時に確認する。server_name・Hostによる仮想ホスト選択は実装せず、listenソケットの共有によるサイト選択も実装しない。HTTP/1.1のHost検証は維持する。
 
-- **接続→どの ServerConfig か**の紐付け(accept元のlistenソケットから引く)。Clientは `const ServerConfig*` またはconst参照を保持し、所有しない(C-42)。mainのconst Configは全Client/EventLoopより長く生存し、起動後に設定を変更しない。
+- **接続→どの ServerConfig か**の紐付け(accept元のlistenソケットから引く)。Clientは `const ServerConfig*` またはconst参照を保持し、所有しない(C-42)。
+- **合意済み(TY-01〜03・2026-12-23)**: 正本は [Requirementsの型の細部](../Requirements.md#type-details)。ServerSocket・Clientは`const ServerConfig&`の参照メンバーで持つ。portはConfigの`int`とConnectionInfoの`unsigned short`を維持し、変換はlisten作成時の`htons(static_cast<unsigned short>(...))`だけ。ConnectionInfoのポートはgetsocknameの値を`ntohs`で戻して使う。mainのconst Configは全Client/EventLoopより長く生存し、起動後に設定を変更しない。
 
 ## N3 poll() の厳密な意味 【tasugiya(主)/共, R:L, D:L, ★★★】
 
