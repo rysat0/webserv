@@ -1,4 +1,6 @@
 #include "http/HttpResponse.hpp"
+#include "config/ServerConfig.hpp"
+#include "tasks/FileTaskRequests.hpp"
 
 HttpResponse::HttpResponse(): statusCode_(200), reasonPhrase_("OK")
 {
@@ -180,4 +182,141 @@ std::string HttpResponse::serializeHeaders() const
     this->appendHeaders(output);
 
     return output;
+}
+
+HttpResponse HttpResponse::makeError(int code)
+{
+    HttpResponse response;
+    response.setStatus(code);
+
+    return response;
+}
+
+std::string HttpResponse::buildDefaultErrorBody(int code)
+{
+    std::ostringstream body;
+    body.imbue(std::locale::classic());
+
+    const char* reason = HttpResponse::defaultReasonPhrase(code);
+
+    body << "<!DOCTYPE html>\n";
+    body << "<html>\n";
+    body << "<head>\n";
+    body << "<title>" << code << " " << reason << "</title>\n";
+    body << "</head>\n";
+    body << "<body>\n";
+    body << "<h1>" << code << " " << reason << "</h1>\n";
+    body << "</body>\n";
+    body << "</html>\n";
+
+    return body.str();
+}
+
+void HttpResponse::removeBodyHeaders()
+{
+    std::map<std::string, std::string>::iterator it;
+
+    it = this->headers_.begin();
+
+    while (it != this->headers_.end())
+    {
+        const std::string& name = it->first;
+
+        if (name.compare(0, 8, "content-") == 0 || name == "etag" || name == "last-modified" || name == "digest" || name == "repr-digest")
+        {
+            std::map<std::string, std::string>::iterator current = it;
+            ++it;
+            this->headers_.erase(current);
+            // 削除対象を保存してからイテレータを進め、削除対象を安全に削除
+        }
+        else
+        {
+            ++it;
+        }
+    }
+}
+
+bool HttpResponse::prepareErrorPage(const ServerConfig& config, FileReadRequest& file)
+{
+    if (this->statusCode_ < 400 || this->statusCode_ > 599)
+        return false;
+
+    const std::map<int, std::string>& errorPages = config.getErrorPages();
+
+    std::map<int, std::string>::const_iterator it;
+    it = errorPages.find(this->statusCode_);
+
+    if (it != errorPages.end())
+    {
+        file.path = it->second;
+        file.contentType = "text/html";
+        return true;
+    }
+
+    const std::string body = HttpResponse::buildDefaultErrorBody(this->statusCode_);
+
+    this->removeBodyHeaders();
+    this->setBody(body, "text/html");
+
+    return false;
+}
+
+void HttpResponse::finishErrorPage(bool readSucceeded, const std::string& body)
+{
+    if (readSucceeded == true)
+    {
+        this->removeBodyHeaders();
+        this->setBody(body, "text/html");
+        return;
+    }
+
+    const std::string defaultBody = HttpResponse::buildDefaultErrorBody(this->statusCode_);
+
+    this->removeBodyHeaders();
+    this->setBody(defaultBody, "text/html");
+}
+
+HttpResponse HttpResponse::makeUploadSuccess(const std::string& filename)
+{
+    HttpResponse response;
+    std::string escaped;
+    std::size_t i = 0;
+
+    // iterate every char in filename(to escape specialized chars)
+    while (i < filename.size())
+    {
+        if (filename[i] == '&')
+            escaped += "&amp;";
+        else if (filename[i] == '<')
+            escaped += "&lt;";
+        else if (filename[i] == '>')
+            escaped += "&gt;";
+        else if (filename[i] == '"')
+            escaped += "&quot;";
+        else if (filename[i] == '\'')
+            escaped += "&#39;";
+        else
+            escaped += filename[i];
+        ++i;
+    }
+
+    std::string body;
+
+    body += "<!DOCTYPE html>\n";
+    body += "<html>\n";
+    body += "<head>\n";
+    body += "<title>Upload Successful</title>\n";
+    body += "</head>\n";
+    body += "<body>\n";
+    body += "<h1>Upload Successful</h1>\n";
+    body += "<p>Filename: ";
+    body += escaped;
+    body += "</p>\n";
+    body += "</body>\n";
+    body += "</html>\n";
+
+    response.setStatus(200);
+    response.setBodyBySwap(body, "text/html");
+
+    return response;
 }
