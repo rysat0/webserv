@@ -25,6 +25,12 @@ HTTP/1.2〜1.9の要求はHTTP/1.1と同じ規則で扱う(HTTP-04)。受信し�
 - `SO_REUSEADDR` の意味(TIME_WAIT中の再bind。付けないと再起動時に `bind` が失敗する)。
 - `listen` の backlog の意味と上限(`/proc/sys/net/core/somaxconn`)。
 - `accept` はlistenソケットが**読み取り可能**になってから呼ぶ(poll対象)。
+- **合意済み(ST-01〜07・2026-12-23)**: 正本は [Requirementsの起動処理と終了コード](../Requirements.md#startup-procedure)。
+  - listen先ごとに `socket` → FD_CLOEXEC → O_NONBLOCK → `SO_REUSEADDR` → `bind` → `listen(SOMAXCONN)` の順に作成し、どこで失敗しても作成済みのlisten fdをすべて閉じて起動失敗(終了コード1)とする。
+  - SO_REUSEADDRはTIME_WAIT中の再bindを許すが、稼働中のlistenとの共有は許さない([socket(7)](https://man7.org/linux/man-pages/man7/socket.7.html))。同じポートで2つ目のwebservを起動すると、2つ目がbindエラーで終了し、1つ目は動き続ける。SO_REUSEPORTは使わない。
+  - 引数なしは`./conf/default.conf`、引数1個はそのパス、2個以上・空文字列は使い方を表示して終了コード1。起動エラーはLoggerのレベルに関係なくstderrへ1行出し、listen失敗ではhost:port・手順・`strerror(errno)`を含める。
+  - 起動直後に、閉じている標準fd(0/1/2)を`/dev/null`で埋める(ST-08)。fd 2を閉じて起動するとソケットが2番になり、ログやCGIのstderrがクライアントへ流れるため。
+  - 順序は、標準fdの確保 → 引数検証 → シグナル設定 → Config解析 → EventLoop生成と初期化関数によるlisten作成 → pollfdsの`reserve` → ループ → EventLoopのdeleteとmainからのreturn。`std::exit`は使わない(自動変数が破棄されないため)。SIGINTによる終了は終了コード0。
 - **合意済み(AC-01〜05・2026-12-11)**: 正本は [Requirementsのacceptの手順](../Requirements.md#accept-procedure)。
   - 各listen fdにつき、POLLINの周に1回だけacceptする。ループすると2回目以降は準備確認のない呼び出しとなり、キューが空かどうかをerrnoなしで判定できないため。
   - listenソケットと接続ソケットの両方に`fcntl(fd, F_SETFL, O_NONBLOCK)`を設定する。poll後でもacceptまでに接続が消え得るため、listenソケットも非ブロッキングにする。Linuxではacceptした接続がO_NONBLOCKを継承しない([accept(2)](https://man7.org/linux/man-pages/man2/accept.2.html))。`accept4`は許可関数にない。
@@ -43,12 +49,14 @@ HTTP/1.2〜1.9の要求はHTTP/1.1と同じ規則で扱う(HTTP-04)。受信し�
 ## N2 アドレス解決・複数listen 【tasugiya, R:M, D:S, ★★★】
 
 - `getaddrinfo`/`freeaddrinfo`/`gai_strerror` の使い方(`AI_PASSIVE`、`host` 省略時 = 全インターフェース)。listen設定はIPv4:portのみで確定(C-10)。IPv4用の `AF_INET` を使い、ホスト名やIPv6の設定は受理しない。
+- **合意済み(ST-02・2026-12-23)**: `getaddrinfo`は使わず、`sockaddr_in`を`memset`で0にしてから、Configで検証済みの4個の十進数を`htonl`、ポートを`htons`で変換して組み立てる。glibcの`getaddrinfo`は数値ホスト名を[inet_aton(3)](https://man7.org/linux/man-pages/man3/inet_aton.3.html)と同じ規則で解釈し、先頭0の要素を8進数とする(`010.0.0.1`が`8.0.0.1`になることをglibc 2.39で確認)。十進数を受理するC-10と食い違うため。正本は [Requirementsの起動処理](../Requirements.md#startup-procedure)。
 - **確定(C-11)**: listenの明示は1serverに最大1回。複数ポートはserverを分け、省略時は既定値で1組を補完する。
 - 異なるserver間でlisten先が重複・競合する場合:
   - **確定(C-12)**: 同一IPv4:portの重複は設定エラーで起動中止。`0.0.0.0:8080` と `127.0.0.1:8080` のような同じポートでの全IPv4/特定IPの競合も拒否する。listen省略時も既定値を補完してから検証する。
   - 異なる特定IPv4アドレス同士は同じポートを設定できる。実際にbindできるかは起動時に確認する。server_name・Hostによる仮想ホスト選択は実装せず、listenソケットの共有によるサイト選択も実装しない。HTTP/1.1のHost検証は維持する。
 
-- **接続→どの ServerConfig か**の紐付け(accept元のlistenソケットから引く)。Clientは `const ServerConfig*` またはconst参照を保持し、所有しない(C-42)。mainのconst Configは全Client/EventLoopより長く生存し、起動後に設定を変更しない。
+- **接続→どの ServerConfig か**の紐付け(accept元のlistenソケットから引く)。Clientは `const ServerConfig*` またはconst参照を保持し、所有しない(C-42)。
+- **合意済み(TY-01〜03・2026-12-23)**: 正本は [Requirementsの型の細部](../Requirements.md#type-details)。ServerSocket・Clientは`const ServerConfig&`の参照メンバーで持つ。portはConfigの`int`とConnectionInfoの`unsigned short`を維持し、変換はlisten作成時の`htons(static_cast<unsigned short>(...))`だけ。ConnectionInfoのポートはgetsocknameの値を`ntohs`で戻して使う。mainのconst Configは全Client/EventLoopより長く生存し、起動後に設定を変更しない。
 
 ## N3 poll() の厳密な意味 【tasugiya(主)/共, R:L, D:L, ★★★】
 
@@ -61,12 +69,16 @@ HTTP/1.2〜1.9の要求はHTTP/1.1と同じ規則で扱う(HTTP-04)。受信し�
   - `POLLHUP`: 相手が閉じた(ソケットでは相手のclose/RST、パイプでは書き込み側がclose)。**パイプでは POLLHUP と POLLIN が同時に立ち、未読データがまだ残る**ことがある → CGI出力は、POLLHUPでも read して 0 が返るまで読み切る。
   - `POLLERR`, `POLLNVAL`(無効fd)の扱い。
 
-- `poll` のタイムアウト引数(ms)と、**タイムアウト見回り**のための上限設定(最短期限までの時間 or 固定1秒など)。
-- `poll` 自体のエラー(`-1`)と **EINTR**(シグナル割り込み)。**errno禁止制約**との関係(→ N5)。SIGINTでのグレースフル終了フラグ確認のためにも、`-1` が返ったらフラグを見てループを継続/終了する。
+- `poll` のタイムアウト引数(ms)と、**タイムアウト見回り**のための上限設定。**合意済み(HTTP-70・ファイルタスク)**: 最大100 ms、進行可能なファイルタスクがあれば0。終了段階は100 ms(SD-01)。
+- `poll` 自体のエラー(`-1`)と **EINTR**(シグナル割り込み)。**errno禁止制約**との関係(→ N5)。SIGINTの終了フラグ確認のためにも、`-1` が返ったらフラグを見てループを継続/終了する。
 - 通常ファイルfdは poll で常に「準備完了」が返る(意味がない)→ N10。
 - 同等関数(select/epoll)との比較。本チームは poll に決定済み。評価で**poll を選んだ理由とfd数上限の違い**(select は FD_SETSIZE=1024)を説明できる準備。
 
 **資料化する内容**: 「fdの種類(listen/client/CGI stdin/CGI stdout)× 状態 × 監視するイベント」の対応表。毎周の再構築ロジックの仕様の根拠になる。
+
+- **合意済み(PE-01〜03・2026-12-23)**: 正本は [Requirementsのfd・状態ごとの監視イベント](../Requirements.md#poll-events-table)。Clientの状態・listen・CGIパイプ・ログのfdごとに、eventsと異常時の扱いを一覧にした。`Client::pollEvents()`の仕様になる。
+  - 待機中の状態では受信EOF後もevents=0で登録を残し、RSTのPOLLERR/POLLHUPですぐ中止する。POLLERR/POLLHUP/POLLNVALは指定しなくても常に通知され([poll(2)](https://man7.org/linux/man-pages/man2/poll.2.html))、LinuxではFINだけではPOLLHUPにならないため空回りしない。
+  - WRITING_RESPONSEで読み捨てと送信が重なったら、recvを先に、両方を1回ずつ行う。listenのPOLLERR/POLLNVALはacceptの失敗と同じく100 ms休止する。PROCESSINGとCLOSINGは登録しない。
 
 ## N4 ノンブロッキングI/Oとバッファ 【tasugiya(主)/共, R:L, D:L, ★★★】
 
@@ -76,7 +88,7 @@ HTTP/1.2〜1.9の要求はHTTP/1.1と同じ規則で扱う(HTTP-04)。受信し�
 - **部分read/部分write**: `recv` は要求バイト数より少なく返りうる。`send` も**全部は送れない**ことがある → 送信バッファの先頭からのオフセット管理と、POLLOUT での継続送信。
 - `recv` の戻り値: `>0` データ、`0` 相手のclose(EOF)、`-1` エラー or 「今は読めない」。
 - **合意済み(HTTP-65)**: 通常ソケットは各周にrecv/sendをそれぞれ最大1回・最大8 KiBとする。準備通知・戻り値・部分送信の管理を守り、errnoでEAGAIN等へ分岐しない。
-- HTTP-59〜64でClientはHttpRequestを値で保持し、本文上限は生成時に渡す。recv断片をappendDataへ渡し、getState/getErrorCodeで完成/拒否を確認する。要求全体を別バッファへ重複保存しない。HttpResponseはserializeで1回だけ生成しsendBufferへswap、Clientが送信済みオフセットを保持する。APIの正本は [Requirements](../Requirements.md#http-api)。通常ファイルI/O・全体メモリはHTTP-71・72の採用案に従う。
+- HTTP-59〜64でClientはHttpRequestを値で保持し、本文上限は生成時に渡す。recv断片をappendDataへ渡し、getState/getErrorCodeで完成/拒否を確認する。要求全体を別バッファへ重複保存しない。HttpResponseは`serializeHeaders()`でヘッダーだけを1回生成し、本文はpendingResponse_から直接送る(分離送信)。Clientがヘッダー・本文の送信位置を保持する。APIの正本は [Requirements](../Requirements.md#http-api)。通常ファイルI/O・全体メモリはHTTP-71・72の採用案に従う。
 - **確定(C-32)**: HTTP/1.0・HTTP/1.1要求のリクエスト行は末尾CRLF込みで8 KiB(8,192バイト)、その直後のヘッダー部分全体は各行のCRLFと終端の空行込みで32 KiB(32,768バイト)を上限とする。ヘッダー合計にリクエスト行・ボディを含めない。URLデコード等の前の受信バイト数で数え、上限と同じサイズは受理、超過時はそれぞれ414 / 431で拒否する。受信中に検査し、超過が確定したら行末・ヘッダー終端・ボディの到着を待たずエラー応答へ進み、既存方針どおり応答送信完了後に切断する。同じrecvで届いたボディをヘッダーサイズへ加算しない。ヘッダー1行ごとの別上限と個数上限は追加しない。2つの上限はコード内定数とし、Config項目を増やさない。ボディ上限は既存client_max_body_sizeと413、CGI出力上限はCGI-20の規則を維持する。
 - C-32のサイズ判定はrysatoの逐次パーサーで要求行・ヘッダー・ボディを区別して行う。tasugiyaのClientは終端まで未検査のデータを蓄積せず、受信断片をパーサーへ渡し、ERRORなら既存のエラー応答経路へ進む。単一recvの固定バッファサイズや全接続合計のメモリ上限とは別の規則である。
 
@@ -87,6 +99,20 @@ HTTP/1.2〜1.9の要求はHTTP/1.1と同じ規則で扱う(HTTP-04)。受信し�
 - stdoutは1件あたりヘッダー8 KiB(8,192バイト)、ヘッダーを含む出力全体8 MiB(8,388,608バイト)を上限として蓄積する。読み取り中に超過を検出し、CGIを打ち切ってfdの後始末・子の回収を行い502とする。
 - EOFと子の終了の両方を確認してからHTTP応答を生成する。子が終了しただけで未読出力を捨てず、EOFだけで処理完了にもしない。ブラウザへの逐次転送はしない。
 - CGI出力にContent-Lengthがあっても上記の完了条件を使う。本文の実長との照合を行い、不一致は502。指定がなければ実長からHTTP応答の長さを生成する。204等の本文・Content-Lengthを禁止するHTTP規則は維持する。
+
+- **tasugiya合意・rysato確認待ち(PD-01〜05・2026-12-23)**: 正本は [Requirementsのrouteとcgi起動の呼び出し側](../Requirements.md#processing-dispatch)。
+  - routeはEventLoopの`processRequest(Client&)`が呼び、結果に応じてClientの入口関数(`prepareResponseBySwap`・各タスクの開始)を呼ぶ。CGI_REQUIREDはEventLoopがCgiProcessを生成・登録してstartする。ClientはRouter・CgiExecutorに依存しない。
+  - PROCESSINGは要求が完成した同じClientイベントの中で処理する一時的な状態とし、そのままpollに入らない。
+  - CGI完了時はEventLoopがtakeResult → (errorStatus非0ならmakeError、0ならparseCgiOutput、失敗は502) → `prepareResponseBySwap` → 関連付け解除の順に進め、CgiProcessは周末に削除する(CD-02)。
+  - ClientからCgiProcessを引く対応は持たず、Clientの削除時にCGIの管理表を線形探索する(関連付けはCgiProcess側のポインター1か所)。
+
+- **合意済み(CD-01〜06・2026-12-23)**: 正本は [Requirementsのクラス宣言の具体化](../Requirements.md#class-declarations)。
+  - listen・Client・CgiProcessは`std::vector<T*>`でEventLoopが所有する。pollfdsと同じ順の`targets_`(種類とポインター)を毎周作り直し、添字から対象を引く。CgiProcessもClientと同じく周末に削除する。
+  - CgiProcessの公開APIはfd取得・stdin/stdoutの1回分の処理・期限確認・abort・tryReap・takeResult・isFinished・Clientの関連付けとし、pid・fd等の設定は`friend class CgiExecutor`で行う(課題PDFにfriendの禁止規定はない)。
+  - Clientの期限の起点は`phaseStartedAt_`の1つとし、状態から上限を決める。監視イベントは`pollEvents()`が状態と受信EOFから返す。
+  - SIGINTのフラグは`volatile sig_atomic_t`のファイルスコープ変数とする。
+
+- **合意済み(CP-01〜05・2026-12-23、CP-02/03はrysato確認待ち)**: 正本は [RequirementsのCGIパイプの細部](../Requirements.md#cgi-pipe-details)。CGIのstdinへのwriteは`min(残り, 8 KiB)`、stdoutのreadは8 KiB。PIPE_BUFより大きく書くことで、POLLOUT後のwriteが必ず1バイト以上進む([pipe(7)](https://man7.org/linux/man-pages/man7/pipe.7.html))。ヘッダー8 KiB(終端の空行込み、ちょうどは受理)と全体8 MiBの超過はCgiProcessが読み取り中に検出して502。
 
 ## N5 errno禁止制約下のエラー処理方針 【tasugiya(主)/共, R:M, D:M, ★★★】
 
@@ -104,6 +130,10 @@ HTTP/1.2〜1.9の要求はHTTP/1.1と同じ規則で扱う(HTTP-04)。受信し�
 - **合意済み(PL-01〜02・2026-12-11)**: poll自体の-1はSIGINTフラグで判定し、それ以外は一時的な失敗としてイベント0件の周を続ける。errnoで分岐しない。
 
 > **未実施の検証**: 「poll→各方向1回」の部分送受信・再通知・EOF/RST・ハングの有無は04で確認する。accept/poll自体の失敗処理は2026-12-11にAC-01〜05・PL-01〜04で合意済み。
+
+- **合意済み(LG-01〜05・2026-12-23)**: 正本は [RequirementsのLoggerの出力方式](../Requirements.md#logger-output)。
+  - 評価シートがTTYもpollを通さない読み書きの禁止対象に挙げているため、Loggerは64 KiBの固定配列にためるだけとし、EventLoopがバッファのあるときだけfd 2をPOLLOUTで監視して、1周に1回・最大512バイトをwriteする。fd 2にO_NONBLOCKは付けない(端末と共有し、元に戻せないため)。write失敗やPOLLERR/POLLHUPではerrnoを見ずにバッファを捨て、出力を止める。
+  - あふれたログは捨てて件数を後で1行出す。APIは`const char*`版と`std::string`版で、どちらも確保しない。出力先はstderr。既定レベルはINFOでmainの固定値。起動エラーと終了時のメッセージだけは直接書く。
 
 ## N6 クライアント切断・SIGPIPE・shutdown 【tasugiya, R:M, D:S, ★★★】
 
@@ -128,15 +158,30 @@ HTTP/1.2〜1.9の要求はHTTP/1.1と同じ規則で扱う(HTTP-04)。受信し�
 - 計時元の利用可否・精度・追加I/O負荷とslowlorisへの期限適用は未検証。期限はEventLoopで検出するため、同期ファイル処理でループが止まる問題の解決にはならない。
 - clock_gettimeは使用不可。C++98標準ライブラリと一覧外のOS関数を区別する(Requirements §4)。std::removeの採用によって経過時間の取得方法やDate生成の設計を変更したとは扱わず、DateはHTTP-56の暫定案、ログはHTTP-73の[LEVEL] messageとし、経過時間と暦日時を区別する。
 
+- **合意済み(TM-01〜05・2026-12-23)**: 正本は [Requirementsの1周あたりの時刻の取得](../Requirements.md#clock-per-round)。
+  - `/proc/uptime`の取得は各周のpoll復帰直後の1回と、CGIのfork直前の1回だけ。すべての期限判定はその周の共通値`now_`で行い、ファイルタスクのstart直後・step後の再確認は廃止する(超過は最大1周分)。値は10 ms刻みのため、直後に取り直しても判定はほぼ変わらない([proc_uptime(5)](https://man7.org/linux/man-pages/man5/proc_uptime.5.html))。
+  - 段階の開始時刻はその周の`now_`。逆行は前の周より小さい場合だけ。取得失敗は既存の計時失敗の契約に従い、1回の失敗が期限を持つ全接続に及ぶ。時刻の型は`double`(秒)。
+
 ## N8 シグナル 【tasugiya, R:M, D:S, ★★】
 
 - `signal()` のみ許可(`sigaction` は許可外)。ハンドラ内で安全にできること(**`volatile sig_atomic_t` フラグ設定のみ**)。
-- SIGINT: フラグ方式のグレースフル終了(決定済み)。pollがEINTRで返る → フラグ確認 → cleanup。
+- SIGINT: フラグ方式で終了処理へ進み、処理中の要求は打ち切る(WF-01)。pollがEINTRで返る → フラグ確認 → CGIの停止・回収と全資源の解放 → mainのreturnで終了コード0([ST-05・07](../Requirements.md#startup-procedure))。
 - **合意済み(PL-01〜04・2026-12-11)**: 正本は [Requirementsのpoll失敗処理](../Requirements.md#poll-failure)。pollの-1はerrnoを見ずSIGINTフラグで判定し、フラグがなければreventsを読まずイベント0件の周として期限確認・ファイルタスク・周末削除を続ける(ログは連続失敗の初回のみ、終了しない)。フラグは各周の先頭とpoll復帰直後に確認し、競合による遅れは最大100 msとして受け入れる。2回目のSIGINTは追加動作なし。pollはハンドラーを持つシグナルで割り込まれると常にEINTRで失敗する([signal(7)](https://man7.org/linux/man-pages/man7/signal.7.html))。
 - **合意済み(WF-01・2026-12-11)**: SIGINTは即時終了とし、処理中の応答も打ち切る(CGI-118)。保存中のアップロードはcancelして途中ファイルを削除し、保存済みファイルは残す。nginxのINT/TERM(即時終了)とQUIT(処理中の要求を終えてから終了)の区別に合わせた([nginx: Controlling nginx](https://nginx.org/en/docs/control.html))。正本は [Requirementsの保存の異常経路](../Requirements.md#file-write-abnormal)。
 - SIGPIPE: 無視(決定済み)。
 - SIGCHLD: ハンドラー・SIG_IGNによる自動回収を追加せず、EventLoopがwaitpid(pid, &st, WNOHANG)で回収する(CGI-109・110)。実行中/回収待ちはpoll待ち時間を最大100 msとする(CGI-111)。
 - 子はexecve前にSIGPIPEをSIG_DFLへ戻す(CGI-117確定)。親のSIGPIPE無視は維持し、SIGCHLDをSIG_IGNにしない。
+
+- **合意済み(SD-01〜07・2026-12-23)**: 正本は [RequirementsのSIGINT後の終了段階](../Requirements.md#sigint-shutdown)。
+  - 終了段階も通常と同じループ・同じpollの呼び出し箇所を使う。fdが0個のpollは100 msの待機になる(fdが0個ならNULLを渡す)。
+  - SIGINTを検出した周に、受付とCGI起動の停止、listenのclose、全ClientのCLOSINGとタスクのcancel、全CGIの関連付け解除とabort(すぐにSIGKILL)を行う。
+  - 以後の各周はtryReapだけを行い、CGIが0個になったら抜ける。50周(約5秒)を超えたらログを出して抜け、残った子はinitに任せる。終了段階では計時・期限確認・ファイルタスクを行わない。
+  - 最後はmainでEventLoopをdeleteして`return 0`。
+
+- **合意済み(SG-01〜04・2026-12-23)**: 正本は [RequirementsのSIGINT以外のシグナル](../Requirements.md#other-signals)。
+  - SIGINT・SIGTERM・SIGQUIT・SIGHUPに同じハンドラーを設定し、同じフラグ(汎用名)を立てて終了段階へ進む。いずれも終了コード0。Ctrl-\のコアダンプや`kill`・端末を閉じたときの後始末なしの終了を防ぐ。QUITの要求完了待ちとHUPの再読み込みは実装しない。
+  - SIGKILL・SIGSTOPは捕捉できない。SIGTSTP・SIGCONT・SIGCHLDは既定のまま。意図して送らないと届かないシグナルと、自分の動作が原因のシグナルは扱わない。
+  - `signal()`の失敗は起動失敗。CGIの子ではexecveで既定に戻るため、追加の処理は不要(SIGPIPEだけ既存どおり戻す)。
 
 ## N9 リソース管理・クラッシュ防止 【tasugiya(主)/共, R:M, D:M, ★★★】
 
@@ -157,11 +202,11 @@ HTTP/1.2〜1.9の要求はHTTP/1.1と同じ規則で扱う(HTTP-04)。受信し�
 
 ## N10 通常ファイルI/O 【共, R:S, D:S, ★★】
 
-2026-11-17合意: 静的ファイル/error_pageの読み取りとアップロード保存は固定期限方式を使い、read/writeが進行しても期限を延長しない。Clientが各タスクのstart直前に開始時刻を記録し、開始準備/openを計測区間に含める。2026-11-18合意でerror_pageは自身のstart直前から新しい固定期限を設ける。error_pageの期限超過ではcancel後、元のステータス等を保持してfinishErrorPage(false, body)で内蔵HTMLを確定し、beginWritingResponseへ進む。2026-11-18に静的読み取り/保存/error_pageを各60秒の採用案とし、並行負荷試験で検証する。静的読み取り/保存の期限超過はClientがcancelでfd/部分本文/今回作成した途中ファイルを回収し、makeError(500)をprepareResponseへ渡す。error_pageは新しい60秒を使う。step前に期限確認し、超過なら呼び出さず用途別の回収/応答へ進む。step復帰後はCOMPLETEDを優先して成功経路、FAILEDは失敗経路、IN_PROGRESSなら時刻を再確認し超過時は回収/応答へ進む。start成功直後にも期限を確認し、超過ならcancel後に用途別の超過処理へ進む。start失敗は静的読み取り500、保存の返却コード、error_pageの内蔵HTMLという既存の失敗経路を使う。2026-11-18合意で進行可能なファイルタスクがある間はpoll待ち時間0とし、各周でイベント/期限を確認し各タスクを最大1回進める。タスクがなくなったら通常のpoll待ち時間へ戻す。イベント0件でもファイルタスクを進める。poll復帰後はソケット/CGIイベントを先に処理し、その後、生存中で継続する接続のファイルタスクを期限確認付きで進める。新規タスクは開始した周にstart/直後の期限確認を行い、最初のstepは次の周からとする。失敗からerror_pageへ移る場合や同じFileReadTaskの再利用も同じ契約に従う。終了確定時はClientをCLOSINGにしてタスクcancel/fd回収/CGI関連付け解除を行い、本体のdeleteとコンテナ除去はその周の最後にEventLoopが行う。後段はCLOSINGを対象から外す。2026-11-18合意でファイル処理の時刻取得/解析失敗や逆行はタスクcancel後CLOSINGへ進め、fd回収/CGI関連付け解除から周末削除へつなぐ。追加の500/error_page/内蔵HTMLを生成せず、保存成功済みファイルを保護する。2026-11-19合意でClientにfileTaskStartedThisRound_を持たせ、周頭にfalse、新規タスク開始時にtrueとする。後段のstepはtrue/CLOSINGを対象から外し、次周から進める。同じタスクのerror_page用再開始もtrueとする。2026-11-19合意で周頭リセット/poll/全体期限確認/ソケットとCGIイベント/ファイル処理/周末削除の順とする。期限処理で無効になったfdの古い通知を除外し、新規タスクは次周からstepする。操作APIと例外経路の詳細は未決定。[期限方式の正本](../Requirements.md#file-task-timeout-policy)を参照する。
+2026-11-17合意: 静的ファイル/error_pageの読み取りとアップロード保存は固定期限方式を使い、read/writeが進行しても期限を延長しない。Clientが各タスクのstart直前に開始時刻を記録し、開始準備/openを計測区間に含める。2026-11-18合意でerror_pageは自身のstart直前から新しい固定期限を設ける。error_pageの期限超過ではcancel後、元のステータス等を保持してfinishErrorPage(false, body)で内蔵HTMLを確定し、beginWritingResponseへ進む。2026-11-18に静的読み取り/保存/error_pageを各60秒の採用案とし、並行負荷試験で検証する。静的読み取り/保存の期限超過はClientがcancelでfd/部分本文/今回作成した途中ファイルを回収し、makeError(500)をprepareResponseへ渡す。error_pageは新しい60秒を使う。step前に期限確認し、超過なら呼び出さず用途別の回収/応答へ進む。step復帰後はCOMPLETEDを優先して成功経路、FAILEDは失敗経路、IN_PROGRESSなら時刻を再確認し超過時は回収/応答へ進む。start成功直後にも期限を確認し、超過ならcancel後に用途別の超過処理へ進む。start失敗は静的読み取り500、保存の返却コード、error_pageの内蔵HTMLという既存の失敗経路を使う。2026-11-18合意で進行可能なファイルタスクがある間はpoll待ち時間0とし、各周でイベント/期限を確認し各タスクを最大1回進める。タスクがなくなったら通常のpoll待ち時間へ戻す。イベント0件でもファイルタスクを進める。poll復帰後はソケット/CGIイベントを先に処理し、その後、生存中で継続する接続のファイルタスクを期限確認付きで進める。新規タスクは開始した周にstart/直後の期限確認を行い、最初のstepは次の周からとする。失敗からerror_pageへ移る場合や同じFileReadTaskの再利用も同じ契約に従う。終了確定時はClientをCLOSINGにしてタスクcancel/fd回収/CGI関連付け解除を行い、本体のdeleteとコンテナ除去はその周の最後にEventLoopが行う。後段はCLOSINGを対象から外す。2026-11-18合意でファイル処理の時刻取得/解析失敗や逆行はタスクcancel後CLOSINGへ進め、fd回収/CGI関連付け解除から周末削除へつなぐ。追加の500/error_page/内蔵HTMLを生成せず、保存成功済みファイルを保護する。2026-11-19合意でClientにfileTaskStartedThisRound_を持たせ、周頭にfalse、新規タスク開始時にtrueとする。後段のstepはtrue/CLOSINGを対象から外し、次周から進める。同じタスクのerror_page用再開始もtrueとする。2026-11-19合意で周頭リセット/poll/全体期限確認/ソケットとCGIイベント/ファイル処理/周末削除の順とする。期限処理で無効になったfdの古い通知を除外し、新規タスクは次周からstepする。操作APIはCD-05、例外経路はEX・DC・WF・AI(2026-12-11)で合意済み。[期限方式の正本](../Requirements.md#file-task-timeout-policy)を参照する。
 
 **2026-11-15合意による変更(HTTP-63・71)**: 静的ファイル/error_pageはClientが所有するFileReadTaskで読み、各周に各タスクのreadを最大1回・最大8 KiBだけ進め、未完了ならEventLoopへ戻す。全量の読み取り・close成功後に応答を生成する。Routerは対象の解決・権限確認までを担当し、静的ファイルはFILE_READ_REQUIREDとFileReadRequestを返す。FileReadTaskがopen/read/closeと途中の本文を所有する。詳細の正本は[Requirementsの設計修正](../Requirements.md#file-read-design)、共有宣言は[03](03_config_cgi_upload.md#cgi-api)。
 
-ClientはFileReadTaskを値メンバーfileTask_として持ち、両クラスをコピー禁止とする。未開始時はfd=-1・空本文、タスク自体のnew/deleteは不要。EventLoopはClientへのポインターを管理する。Clientの読み取り中の状態はREADING_FILEとし、静的ファイルは未完了なら同状態を維持、完了なら200応答の送信準備後にWRITING_RESPONSE、失敗なら部分本文を破棄して500生成へ進むことを合意した。[基本遷移の正本](../Requirements.md#client-file-read-state)を参照する。FileReadTaskはstart/step/takeBody/cancelの4操作に分け、stepは各回最大8 KiBのreadを1回、EOFとclose成功で完了、takeBodyは本文をswapで渡し、cancelは保持fdと途中の本文を解放する。[4操作の正本](../Requirements.md#file-read-task-operations)を参照する。startはbool start(const FileReadRequest&)とし、trueはファイルを開いて読み取り開始の準備ができたこと、falseは開始失敗を表す。HTTPコードへの変換は呼び出し側が行う。stepは引数なしのStepResult step()とし、IN_PROGRESS/COMPLETED/FAILEDを返す。短い正のreadをEOF扱いせず、readの0とclose成功でCOMPLETEDとする。takeBodyはbool takeBody(std::string&)とし、完了後の初回だけswapで本文を渡してtrue、未開始/未完了/失敗/取得済みなら引数を変更せずfalseとする。正常な空本文もtrue。取得成功時に出力引数の以前の内容がタスク側へ移ったら解放する。cancelはvoid cancel()とし、保持fdを-1にしてからcloseを1回だけ呼び、失敗でも再試行しない。本文を解放して取得不可とし、どの状態でも再呼び出し可能で二重closeしない。デストラクターも同じ解放処理を使い例外を外へ出さない。HTTP応答は生成しない。startは未開始時だけ開始でき、読み取り中/完了/失敗/本文取得済みならfalseで現在の内容を変えない。再利用時はcancelで未開始へ戻してからstartする。stepは読み取り中だけI/Oを行い、完了かつ本文未取得ならCOMPLETED、失敗ならFAILED、未開始/本文取得済みなら状態不変でFAILEDを返す。終端後の再呼び出しでread/closeを繰り返さない。内部状態はprivateなPhase(IDLE/READING/DONE/ERROR/TAKEN)で持ち、完了/失敗/取得済みのboolを重ねて持たない。初期状態とcancel後はIDLE、start成功でREADING、EOFとclose成功でDONE、本文取得成功でTAKENとする。IDLEからの通常の開始失敗は、取得済みfdを一度だけ閉じ本文/保持情報を解放し、ERRORでfalseを返す。makeError(code)は設定を受け取らずコード/標準説明文の元応答だけを作り、本文生成/読み取りを行わない。生成したエラーと検証済みCGI応答は共通のerror_page準備経路へ渡す。error_pageはClientがHttpResponse pendingResponse_を値メンバーとして持ち元の応答を保持し、rysato側のprepareErrorPageが読み取り要否と指示を返す方針を合意済み。[準備APIの正本](../Requirements.md#error-page-prepare)を参照する。読み取り期限・異常時の詳細な回収経路、poll待ち時間、保持fdのCGI継承防止、error_pageの異常時の詳細遷移は未決定。共通の入口はClient::prepareResponse(const HttpResponse&)とし、pendingResponse_へコピー後にprepareErrorPageを1回呼ぶ。読み取り不要ならserializeしてWRITING_RESPONSE、必要ならERROR_PAGEで読み取りを開始してREADING_FILEへ進む。prepareErrorPageはClient側の共通送信準備で1回だけ呼ぶ。Router/CGIパーサーは個別に準備せず、finishErrorPage後は再準備せずserialize/送信へ進む。error_pageの本文確定はfinishErrorPage(bool readSucceeded, const std::string& body)とし、trueなら空も含む取得本文、falseなら元コードの内蔵HTMLを採用する。Clientは保持中の応答へ適用後、privateなbeginWritingResponseでserialize・送信バッファへのswap・送信オフセット0・送信期限開始を行い、WRITING_RESPONSEへ進む。prepareErrorPageがfalseの場合も同じ関数を使う。ここでsendやerror_page再準備は行わず、sendはpoll通知後とする。用途はClientのprivateなFileReadPurpose(STATIC_FILE/ERROR_PAGE)で区別し、READING_FILE中だけ参照する。STATIC_FILEの成功は200応答、失敗は500応答を共通送信準備へ渡す。ERROR_PAGEは成功/失敗をfinishErrorPageへ渡し再準備しない。FileReadTaskへ用途やHTTP応答の判断を持たせない。アップロード保存は2026-11-16合意でClient所有の値メンバーFileWriteTask（2026-11-17合意でコピー禁止。C++98のprivateなコピーコンストラクター/代入演算子を宣言し定義しない）へ分け、RouterがFILE_WRITE_REQUIREDとFileWriteRequestを返す。全体検証後に新規作成し、各周のwrite最大1回・最大8 KiB、全量保存とclose成功後に200とする。保存本文はFileWriteRequestのbodyからタスクへswapで移し、指示側bodyを空にする。タスクは移した本文を所有し、指示側本文への参照を残さない。元のHttpRequest本文は2026-11-17合意で保存タスクのstart成功後にClientが解放する。本文以外の要求情報は保持し、以後の保存はタスク所有の本文を使う。解放にはpublicなvoid HttpRequest::releaseBody()を採用する。COMPLETE後にClientが呼び、本文を空にして保持領域を解放し、本文以外の情報を維持する。COMPLETE後の繰り返し呼び出しも可能とする。INCOMPLETE/ERRORで呼んだ場合は全保持データと状態を維持して戻る。開始APIはint start(FileWriteRequest&)とし、パス/保存名の保持とopen成功後にだけ本文をswapする。0は開始準備完了、通常の開始失敗はHTTP-41のコードを返し、指示側本文を変更しない。進行APIはStepResult step()とし、IN_PROGRESS/COMPLETED/FAILEDを返す。各回write最大1回・最大8 KiB、全量保存とclose成功でCOMPLETED、writeの0/負値またはclose失敗でFAILEDとする。空本文はwriteせずclose成功で完了する。2026-11-17合意で、全量保存とclose成功をDONEとして確定し、本文/保存先パスを解放してからCOMPLETEDを返す。保存名だけをtakeFilenameまで保持する。結果取得はbool takeFilename(std::string&)とし、保存完了後の初回だけswapで保存名を渡してtrue、それ以外は出力不変でfalseとする。cancelはvoid cancel()を採用し、保存途中ならfdを閉じ今回作成した途中ファイルを削除、全量保存とclose成功後のファイルは残す。保持データを解放して未開始へ戻し、繰り返しても二重close/削除しない。デストラクターも同じ解放を行い例外を外へ出さない。内部状態はprivateなPhase(IDLE/WRITING/DONE/ERROR/TAKEN)で管理し、完了/失敗/取得済みのboolを重ねない。初期状態とcancel後はIDLE、start成功でWRITING、全量保存とclose成功でDONE、保存名取得でTAKEN、通常の開始/保存失敗でERRORとする。startはIDLEで開始し、それ以外は500でタスク/指示/ファイルを変更しない。再利用前にcancelでIDLEへ戻す。IDLEからの通常の開始失敗は、取得済みfdを一度だけ閉じ、タスクのパス/保存名/本文を解放し書き込み位置0・fd=-1でERRORへ進む。入力指示を維持し、後始末に必要なパスは削除試行/ログ記録後に解放する。stepはWRITINGで保存を進め、DONEはI/OせずCOMPLETED、ERROR/IDLE/TAKENはI/OせずFAILEDを返す。WRITING以外では状態/保持データを維持し、write/close/削除を繰り返さない。ClientのWRITING_FILEと基本遷移は2026-11-17に採用済み。開始成功で保存中へ、未完了は維持、完了は保存名取得/makeUploadSuccessからprepareResponseへ、開始失敗は返却コード、保存失敗ではstep内でfdのclose、今回作成した途中ファイルの削除試行/失敗ログ、本文/パス/保存名の解放と位置0への復帰を済ませ、ERRORでFAILEDを返す。Clientは500をprepareResponseへ渡す。再step/cancel/破棄で同じ資源をclose/削除しない。期限・異常時の詳細遷移・進行順序は未決定。poll待ち時間0の方針は合意済み。FileWriteTaskは保存結果と保存名だけを渡し、HTTP応答を生成しない。成功確認後にrysato側のHttpResponse::makeUploadSuccess(const std::string& filename)が200と保存名の結果HTMLを作り、ClientがprepareResponseへ渡す。成功応答の生成APIは採用済み。タスクの保存名取得APIも採用済み。[保存設計の正本](../Requirements.md#file-write-design)を参照する。autoindex生成は2026-11-19に列挙/ソート/HTML生成の段階分割を採用した。途中状態はClient所有の値メンバーAutoindexTaskへまとめる。ディレクトリ/項目一覧/ソート状態/生成途中のHTMLをタスクが所有する。各周の処理量とAPI/期限/回収は次に具体化する。serializeの停滞対策も残る。静的ファイル専用サイズ上限を追加する合意ではない。
+ClientはFileReadTaskを値メンバーfileTask_として持ち、両クラスをコピー禁止とする。未開始時はfd=-1・空本文、タスク自体のnew/deleteは不要。EventLoopはClientへのポインターを管理する。Clientの読み取り中の状態はREADING_FILEとし、静的ファイルは未完了なら同状態を維持、完了なら200応答の送信準備後にWRITING_RESPONSE、失敗なら部分本文を破棄して500生成へ進むことを合意した。[基本遷移の正本](../Requirements.md#client-file-read-state)を参照する。FileReadTaskはstart/step/takeBody/cancelの4操作に分け、stepは各回最大8 KiBのreadを1回、EOFとclose成功で完了、takeBodyは本文をswapで渡し、cancelは保持fdと途中の本文を解放する。[4操作の正本](../Requirements.md#file-read-task-operations)を参照する。startはbool start(const FileReadRequest&)とし、trueはファイルを開いて読み取り開始の準備ができたこと、falseは開始失敗を表す。HTTPコードへの変換は呼び出し側が行う。stepは引数なしのStepResult step()とし、IN_PROGRESS/COMPLETED/FAILEDを返す。短い正のreadをEOF扱いせず、readの0とclose成功でCOMPLETEDとする。takeBodyはbool takeBody(std::string&)とし、完了後の初回だけswapで本文を渡してtrue、未開始/未完了/失敗/取得済みなら引数を変更せずfalseとする。正常な空本文もtrue。取得成功時に出力引数の以前の内容がタスク側へ移ったら解放する。cancelはvoid cancel()とし、保持fdを-1にしてからcloseを1回だけ呼び、失敗でも再試行しない。本文を解放して取得不可とし、どの状態でも再呼び出し可能で二重closeしない。デストラクターも同じ解放処理を使い例外を外へ出さない。HTTP応答は生成しない。startは未開始時だけ開始でき、読み取り中/完了/失敗/本文取得済みならfalseで現在の内容を変えない。再利用時はcancelで未開始へ戻してからstartする。stepは読み取り中だけI/Oを行い、完了かつ本文未取得ならCOMPLETED、失敗ならFAILED、未開始/本文取得済みなら状態不変でFAILEDを返す。終端後の再呼び出しでread/closeを繰り返さない。内部状態はprivateなPhase(IDLE/READING/DONE/ERROR/TAKEN)で持ち、完了/失敗/取得済みのboolを重ねて持たない。初期状態とcancel後はIDLE、start成功でREADING、EOFとclose成功でDONE、本文取得成功でTAKENとする。IDLEからの通常の開始失敗は、取得済みfdを一度だけ閉じ本文/保持情報を解放し、ERRORでfalseを返す。makeError(code)は設定を受け取らずコード/標準説明文の元応答だけを作り、本文生成/読み取りを行わない。生成したエラーと検証済みCGI応答は共通のerror_page準備経路へ渡す。error_pageはClientがHttpResponse pendingResponse_を値メンバーとして持ち元の応答を保持し、rysato側のprepareErrorPageが読み取り要否と指示を返す方針を合意済み。[準備APIの正本](../Requirements.md#error-page-prepare)を参照する。読み取り期限・異常時の回収経路、poll待ち時間、保持fdのCGI継承防止、error_pageの異常時の遷移は2026-11-18〜12-11に合意済み。共通の入口はClient::prepareResponse(const HttpResponse&)とし、pendingResponse_へコピー後にprepareErrorPageを1回呼ぶ。読み取り不要ならserializeしてWRITING_RESPONSE、必要ならERROR_PAGEで読み取りを開始してREADING_FILEへ進む。prepareErrorPageはClient側の共通送信準備で1回だけ呼ぶ。Router/CGIパーサーは個別に準備せず、finishErrorPage後は再準備せずserialize/送信へ進む。error_pageの本文確定はfinishErrorPage(bool readSucceeded, const std::string& body)とし、trueなら空も含む取得本文、falseなら元コードの内蔵HTMLを採用する。Clientは保持中の応答へ適用後、privateなbeginWritingResponseでserialize・送信バッファへのswap・送信オフセット0・送信期限開始を行い、WRITING_RESPONSEへ進む。prepareErrorPageがfalseの場合も同じ関数を使う。ここでsendやerror_page再準備は行わず、sendはpoll通知後とする。用途はClientのprivateなFileReadPurpose(STATIC_FILE/ERROR_PAGE)で区別し、READING_FILE中だけ参照する。STATIC_FILEの成功は200応答、失敗は500応答を共通送信準備へ渡す。ERROR_PAGEは成功/失敗をfinishErrorPageへ渡し再準備しない。FileReadTaskへ用途やHTTP応答の判断を持たせない。アップロード保存は2026-11-16合意でClient所有の値メンバーFileWriteTask（2026-11-17合意でコピー禁止。C++98のprivateなコピーコンストラクター/代入演算子を宣言し定義しない）へ分け、RouterがFILE_WRITE_REQUIREDとFileWriteRequestを返す。全体検証後に新規作成し、各周のwrite最大1回・最大8 KiB、全量保存とclose成功後に200とする。保存本文はFileWriteRequestのbodyからタスクへswapで移し、指示側bodyを空にする。タスクは移した本文を所有し、指示側本文への参照を残さない。元のHttpRequest本文は2026-11-17合意で保存タスクのstart成功後にClientが解放する。本文以外の要求情報は保持し、以後の保存はタスク所有の本文を使う。解放にはpublicなvoid HttpRequest::releaseBody()を採用する。COMPLETE後にClientが呼び、本文を空にして保持領域を解放し、本文以外の情報を維持する。COMPLETE後の繰り返し呼び出しも可能とする。INCOMPLETE/ERRORで呼んだ場合は全保持データと状態を維持して戻る。開始APIはint start(FileWriteRequest&)とし、パス/保存名の保持とopen成功後にだけ本文をswapする。0は開始準備完了、通常の開始失敗はHTTP-41のコードを返し、指示側本文を変更しない。進行APIはStepResult step()とし、IN_PROGRESS/COMPLETED/FAILEDを返す。各回write最大1回・最大8 KiB、全量保存とclose成功でCOMPLETED、writeの0/負値またはclose失敗でFAILEDとする。空本文はwriteせずclose成功で完了する。2026-11-17合意で、全量保存とclose成功をDONEとして確定し、本文/保存先パスを解放してからCOMPLETEDを返す。保存名だけをtakeFilenameまで保持する。結果取得はbool takeFilename(std::string&)とし、保存完了後の初回だけswapで保存名を渡してtrue、それ以外は出力不変でfalseとする。cancelはvoid cancel()を採用し、保存途中ならfdを閉じ今回作成した途中ファイルを削除、全量保存とclose成功後のファイルは残す。保持データを解放して未開始へ戻し、繰り返しても二重close/削除しない。デストラクターも同じ解放を行い例外を外へ出さない。内部状態はprivateなPhase(IDLE/WRITING/DONE/ERROR/TAKEN)で管理し、完了/失敗/取得済みのboolを重ねない。初期状態とcancel後はIDLE、start成功でWRITING、全量保存とclose成功でDONE、保存名取得でTAKEN、通常の開始/保存失敗でERRORとする。startはIDLEで開始し、それ以外は500でタスク/指示/ファイルを変更しない。再利用前にcancelでIDLEへ戻す。IDLEからの通常の開始失敗は、取得済みfdを一度だけ閉じ、タスクのパス/保存名/本文を解放し書き込み位置0・fd=-1でERRORへ進む。入力指示を維持し、後始末に必要なパスは削除試行/ログ記録後に解放する。stepはWRITINGで保存を進め、DONEはI/OせずCOMPLETED、ERROR/IDLE/TAKENはI/OせずFAILEDを返す。WRITING以外では状態/保持データを維持し、write/close/削除を繰り返さない。ClientのWRITING_FILEと基本遷移は2026-11-17に採用済み。開始成功で保存中へ、未完了は維持、完了は保存名取得/makeUploadSuccessからprepareResponseへ、開始失敗は返却コード、保存失敗ではstep内でfdのclose、今回作成した途中ファイルの削除試行/失敗ログ、本文/パス/保存名の解放と位置0への復帰を済ませ、ERRORでFAILEDを返す。Clientは500をprepareResponseへ渡す。再step/cancel/破棄で同じ資源をclose/削除しない。期限・異常時の遷移・進行順序とpoll待ち時間0の方針は合意済み(2026-11-18〜12-11)。FileWriteTaskは保存結果と保存名だけを渡し、HTTP応答を生成しない。成功確認後にrysato側のHttpResponse::makeUploadSuccess(const std::string& filename)が200と保存名の結果HTMLを作り、ClientがprepareResponseへ渡す。成功応答の生成APIは採用済み。タスクの保存名取得APIも採用済み。[保存設計の正本](../Requirements.md#file-write-design)を参照する。autoindex生成は2026-11-19に列挙/ソート/HTML生成の段階分割を採用した。途中状態はClient所有の値メンバーAutoindexTaskへまとめる。ディレクトリ/項目一覧/ソート状態/生成途中のHTMLをタスクが所有する。各周の処理量とAPI/期限/回収は次に具体化する。serializeの停滞対策も残る。静的ファイル専用サイズ上限を追加する合意ではない。
 
 - pipe/FIFO/ソケットは免除対象外で、必ず単一pollの準備通知とノンブロッキングI/Oを使う。
 - [評価項目](https://www.42evalhub.com/common/webserv)では通常ファイル処理がイベントループを停滞させないことも確認する。通常ファイルをpollへ登録しても、同期のディスクI/Oを非同期にはできない。
@@ -170,6 +215,8 @@ ClientはFileReadTaskを値メンバーfileTask_として持ち、両クラス�
 送信準備中のstd::bad_allocは対象接続の資源回収とcloseへ進め、ほかの接続の処理を継続する。
 
 ---
+
+- **合意済み(FT-01〜03・2026-12-23)**: 正本は [Requirementsの読み取り対象のファイル種別の確認](../Requirements.md#file-type-check)。FileReadTask::startがopenの前に`stat`で通常ファイル(`S_ISREG`)であることを確認し、違えばfalse(静的は500、error_pageは内蔵HTML)。openは`O_RDONLY | O_NONBLOCK`。error_pageがFIFOでもopenでサーバー全体が止まらない([fifo(7)](https://man7.org/linux/man-pages/man7/fifo.7.html))。`fstat`は許可関数にないため、open前のパスへのstatで確認する。FileWriteTaskはO_EXCLの新規作成のため変更しない。
 
 ## この章の作業量サマリ
 
