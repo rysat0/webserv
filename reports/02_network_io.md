@@ -97,8 +97,14 @@ HTTP/1.2〜1.9の要求はHTTP/1.1と同じ規則で扱う(HTTP-04)。受信し�
 - **tasugiya合意・rysato確認待ち(PD-01〜05・2026-12-23)**: 正本は [Requirementsのrouteとcgi起動の呼び出し側](../Requirements.md#processing-dispatch)。
   - routeはEventLoopの`processRequest(Client&)`が呼び、結果に応じてClientの入口関数(`prepareResponseBySwap`・各タスクの開始)を呼ぶ。CGI_REQUIREDはEventLoopがCgiProcessを生成・登録してstartする。ClientはRouter・CgiExecutorに依存しない。
   - PROCESSINGは要求が完成した同じClientイベントの中で処理する一時的な状態とし、そのままpollに入らない。
-  - CGI完了時はEventLoopがtakeResult → (errorStatus非0ならmakeError、0ならparseCgiOutput、失敗は502) → `prepareResponseBySwap` → 関連付け解除とdeleteの順に進める。
+  - CGI完了時はEventLoopがtakeResult → (errorStatus非0ならmakeError、0ならparseCgiOutput、失敗は502) → `prepareResponseBySwap` → 関連付け解除の順に進め、CgiProcessは周末に削除する(CD-02)。
   - ClientからCgiProcessを引く対応は持たず、Clientの削除時にCGIの管理表を線形探索する(関連付けはCgiProcess側のポインター1か所)。
+
+- **合意済み(CD-01〜06・2026-12-23)**: 正本は [Requirementsのクラス宣言の具体化](../Requirements.md#class-declarations)。
+  - listen・Client・CgiProcessは`std::vector<T*>`でEventLoopが所有する。pollfdsと同じ順の`targets_`(種類とポインター)を毎周作り直し、添字から対象を引く。CgiProcessもClientと同じく周末に削除する。
+  - CgiProcessの公開APIはfd取得・stdin/stdoutの1回分の処理・期限確認・abort・tryReap・takeResult・isFinished・Clientの関連付けとし、pid・fd等の設定は`friend class CgiExecutor`で行う(課題PDFにfriendの禁止規定はない)。
+  - Clientの期限の起点は`phaseStartedAt_`の1つとし、状態から上限を決める。監視イベントは`pollEvents()`が状態と受信EOFから返す。
+  - SIGINTのフラグは`volatile sig_atomic_t`のファイルスコープ変数とする。
 
 ## N5 errno禁止制約下のエラー処理方針 【tasugiya(主)/共, R:M, D:M, ★★★】
 

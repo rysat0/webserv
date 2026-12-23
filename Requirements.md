@@ -824,7 +824,7 @@ getsocknameが失敗したら、EventLoopが新規接続のfdを一度だけclos
 | PD-01 | routeの呼び出し側 | EventLoopが調停する。要求の完成(またはERROR)後、EventLoopのprivate関数`processRequest(Client&)`が、ERRORならmakeError(code)、それ以外は`router_.route(...)`を呼ぶ。RESPONSE_READYは`prepareResponseBySwap`、FILE_READ/FILE_WRITE/AUTOINDEX_REQUIREDはClientのタスク開始用の入口関数、CGI_REQUIREDはEventLoop自身がCgiProcessを生成・登録してCgiExecutor::startを呼ぶ。タスクの開始失敗をmakeErrorへ変換する処理とその後の遷移は、既存どおりClient内で行う。ClientはRouter・CgiExecutorに依存しない |
 | PD-02 | PROCESSINGの処理時期 | 受信で要求が完成した同じClientイベントの処理単位(EX-01)の中で、直ちに`processRequest`を呼ぶ。PROCESSINGは周をまたいで残らない一時的な状態とし、PROCESSINGのままpollに入らない。このためPROCESSING中のPOLLIN監視は不要 |
 | PD-03 | CGI開始の結果 | startが0ならClientをWAITING_CGIへ進め、CgiProcessに対応先Clientを関連付ける(CGI-105)。非0なら作成済みのCgiProcessを既存の失敗経路(CGI-127)で後始末し、そのコードのmakeErrorを`prepareResponseBySwap`へ渡す(CGI-128) |
-| PD-04 | CGI完了後の流れ | CGIイベントの処理単位の中で、`takeResult`がtrueになったら(CGI-107により子の回収とstdoutのEOFを確認済み)、(1) 関連付けがNULL(切断済み)なら結果を破棄する(CGI-105)。(2) errorStatus≠0ならmakeError(errorStatus)、0なら`router_.parseCgiOutput`を呼び、失敗ならmakeError(502)。(3) `client->prepareResponseBySwap(resp)`でWAITING_CGIからWRITING_RESPONSEまたはerror_page読み取りへ進める。(4) 関連付けを外してCgiProcessをdeleteする。CgiRequest・CgiResultはEventLoopの一時的な値とする(CGI-99・104) |
+| PD-04 | CGI完了後の流れ | CGIイベントの処理単位の中で、`takeResult`がtrueになったら(CGI-107により子の回収とstdoutのEOFを確認済み)、(1) 関連付けがNULL(切断済み)なら結果を破棄する(CGI-105)。(2) errorStatus≠0ならmakeError(errorStatus)、0なら`router_.parseCgiOutput`を呼び、失敗ならmakeError(502)。(3) `client->prepareResponseBySwap(resp)`でWAITING_CGIからWRITING_RESPONSEまたはerror_page読み取りへ進める。(4) 関連付けを外し、CgiProcessは完了の印だけを付けて周末に削除する([CD-02](#class-declarations)。同じ周のstdin/stdoutの対応表が無効なポインターを指さないため)。CgiRequest・CgiResultはEventLoopの一時的な値とする(CGI-99・104) |
 | PD-05 | ClientからCgiProcessの特定 | 関連付けはCgiProcess側の非所有ポインター(CGI-105)の1か所だけとし、Clientにポインターや対応表を持たせない。CLOSINGのClientを周末に削除する際、EventLoopがCGIの管理表を線形探索して`proc->client == c`のCgiProcessを見つけ、関連付けを外してCGI-108の中止処理を行う |
 
 根拠: 課題PDFは呼び出し関係を指定しないため、既存の所有関係に合わせて決める。Router(HTTP-63)とCgiProcess(CGI-105・106)はEventLoopが所有し、CgiRequest・CgiResultの保持者もEventLoopとしている(CGI-99・104)。所有者と呼び出し側を一致させると、Clientの依存がHttpRequest・HttpResponse・各タスクに限られ、依存が一方向になる。PROCESSINGを一時的な状態とすることで、要求の完成から応答準備までをEX-01の1つの捕捉単位に収める。CGIの出力を検証してHTTP応答へ変換するのはサーバーの責任である([RFC 3875 §6](https://www.rfc-editor.org/rfc/rfc3875.html#section-6))。CgiProcessの探索は削除時だけで、対象は実行中のCGIの数に限られる。関連付けを1か所に保つことで、双方向のポインターの不整合を避ける。実装・試験は未完了。
@@ -2597,6 +2597,8 @@ Config / ServerConfig / LocationConfigの型、getter、ConfigParser::parse、�
 
 ### EventLoop / Client / CgiProcess(tasugiya側内部)
 
+2026-12-23に下記の宣言を[クラス宣言の具体化(CD-01〜06)](#class-declarations)で更新した。以下の旧宣言と食い違う場合はCD-01〜06を優先する。
+
 2026-11-17更新: ClientのStateにREADING_FILEとWRITING_FILEを追加した。保存中の基本遷移は[保存状態の正本](#client-file-write-state)に従う。Clientの値メンバーFileWriteTaskには完全な型定義が必要なためClient.hppでFileWriteTask.hppをincludeする。[静的ファイル読み取りの基本遷移](#client-file-read-state)、FileReadTaskの値メンバー保持、FileReadTask/Clientのコピー禁止を合意済み。FileReadTaskはClientと一緒に生成・破棄し、未開始時はfd=-1・空本文とする。Client.hppでは値メンバーの完全な型定義が必要になるためFileReadTask.hppをincludeする。FileReadPurposeの2用途と読み取り成功/失敗の処理も合意済み。応答は値メンバーpendingResponse_で保持する方針も合意済み。読み取り期限・異常時の遷移/後始末・例外時の処理・EventLoopの進行APIは未決定であり、下記の宣言だけで新方式が完成したとは扱わない。
 
 ```cpp
@@ -2673,6 +2675,23 @@ private:
     // 読み取り中にヘッダー8 KiB・stdout全体8 MiBの上限を検査
 };
 ```
+
+<a id="class-declarations"></a>
+
+### EventLoop・Client・CgiProcessの宣言の具体化(2026-12-23合意)
+
+| ID | 項目 | 決定 |
+|---|---|---|
+| CD-01 | 管理コンテナ | listen・Client・CgiProcessはいずれも`std::vector<T*>`でEventLoopが所有する。周末削除はvectorの詰め直しで行う。新規Clientは`new Client` → `clients_.push_back`の順とし、push_backの`bad_alloc`ではそのClientをdeleteする(デストラクターがfdを閉じる、AC-03) |
+| CD-02 | pollfdsの添字と対象 | `pollfds_`と同じ順の`std::vector<PollTarget> targets_`を毎周再構築する。PollTargetは種類(LISTEN/CLIENT/CGI_IN/CGI_OUT)とポインターを持つ。これを決定事項の「fd→オブジェクトの対応表」の具体化とする。1つのCgiProcessがstdin/stdoutの2要素を持つため、CgiProcessもその場でdeleteせず完了の印を付け、Clientと同じく周末に削除する(PD-04を更新) |
+| CD-03 | CgiProcessの公開API | `stdinFd`・`stdoutFd`(閉じたら-1)、`handleStdin`・`handleStdout`(準備通知後に各1回)、`checkDeadline`(10秒超過でabort(504))、`abort(code)`(最初の理由を保持し、パイプを閉じ、未回収ならSIGKILL、CGI-108)、`tryReap`(WNOHANG、CGI-109)、`takeResult`(既存)、`isFinished`(回収済みかつfdなし)、`client`・`attachClient`・`detachClient`。pid・fd・本文・開始時刻は`friend class CgiExecutor`としてstartが設定し、設定用の公開関数を設けない。1回のread/writeの大きさは論点15で決める |
+| CD-04 | Clientのメンバー | `fd_`・`state_`・`HttpRequest request_`・`pendingResponse_`・ヘッダー送信バッファと送信位置・`fileTask_`・`fileWriteTask_`・`autoindexTask_`・`recvEof_`(DC-02)・`ConnectionInfo conn_`・`const ServerConfig* server_`・`phaseStartedAt_`を持つ。期限の起点は`phaseStartedAt_`の1つとし、状態から上限を決める(受信・ファイル/一覧タスク・送信は60秒、DRAININGは1秒、WAITING_CGIはCgiProcess側の10秒) |
+| CD-05 | Clientの入口関数 | `startFileRead`・`startFileWrite`・`startAutoindex`・`beginWaitingCgi`・`prepareResponse`・`prepareResponseBySwap`(PD-01)、`handleEvent(revents, now)`、`stepTask(now)`(進めたらtrue)、`checkDeadline(now)`、`pollEvents()`(状態とrecvEof_から監視イベントを返す)、`state`・`fd`・`markClosing`・`request`・`connection`・`server`。タスクの開始失敗は既存どおりClient内でmakeErrorへ変換する |
+| CD-06 | EventLoopのメンバー | `const Config& config_`・`Router router_`・`CgiExecutor executor_`・`listens_`・`listenResumeAt_`(AC-04)・`clients_`・`cgis_`・`pollfds_`・`targets_`・`now_`(各周の共通時刻)・`acceptFailing_`・`pollFailing_`(初回だけのログ)。関数は`init`(ST-06)・`run`・`processRequest`・`startCgi`・`finishCgi`(PD-04)・`stepFileTasks`・`removeFinished`(Client・CgiProcessの周末削除)・`shutdown`(SIGINT、論点11)と、処理単位をtry/catchで囲む共通ヘルパー(EX-01)。SIGINTのフラグは`volatile sig_atomic_t`のファイルスコープ変数とし、ハンドラーと読み出し関数を同じ.cppに閉じ込める |
+
+時刻の型は論点10で確定する(上記の`now`は仮に`unsigned long`とする)。
+
+根拠: 課題PDF(Version 24.1)はC++98準拠と外部ライブラリ・Boostの禁止を定めるが、friendを禁止していない。評価シートにも規定はなく、friendはC++98の言語機能である。Configでも同じ確認のうえConfigParserをfriendとしている(05の構築方法)。vectorは再確保で要素への参照・イテレーターが無効になり、eraseは削除位置以降を無効にする(C++98 [lib.vector.modifiers])が、要素がポインターなら指す先のオブジェクトは移動しない。pollfdはfd・events・reventsだけを持つため、対象オブジェクトとの対応は別に持つ([poll(2)](https://man7.org/linux/man-pages/man2/poll.2.html))。シグナルハンドラーではフラグの設定だけを行う([signal-safety(7)](https://man7.org/linux/man-pages/man7/signal-safety.7.html))。実装・試験は未完了。
 
 ### CgiExecutor / Logger
 
