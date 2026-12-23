@@ -894,7 +894,7 @@ getsocknameが失敗したら、EventLoopが新規接続のfdを一度だけclos
 | HTTP-70 | 共通の経過時間(採用案) | CGI-124〜126のLinux /proc/uptimeの取得方法を通常接続にも使い、各周1回の有効な現在値を共有する(取得回数・ファイルタスクの再確認の廃止は[TM-01〜05](#clock-per-round))。CGI起動直前の追加取得は維持。単一pollの待ち時間は通常接続だけの時も最大100 ms。通常の受信/送信/切断待ち、およびファイルタスクの計時で取得・解析失敗や値の逆行を検出したら、その接続を閉じ、計時なしで無期限に継続しない。CGI起動前/実行中の計時失敗は既存の500と停止/回収規則を維持する。使用可能な時計APIと断定せず、利用可否・精度・追加I/O負荷を実環境で検証する |
 | HTTP-71 | 通常ファイル処理(2026-11-16に保存方式も変更) | 静的ファイル/error_pageはClientが所有するFileReadTaskで読み、全量の読み取り・close成功後に応答を生成する。EventLoopの各周で各タスクに最大1回・最大8 KiBのreadを行い、未完了なら次の周へ戻す。readの正値は本文へ追加、0はEOF、負値は失敗。read後にerrnoで分岐せず、通常ファイルをpollへ登録しない。FileReadTaskとerror_pageの合意済みAPI・残件は下記を参照する。2026-11-16の合意でアップロード保存も全検証後にClient所有のFileWriteTaskで分割し、各周に各タスクのwriteを最大1回・最大8 KiB進める。未完了ならEventLoopへ戻す。全量のwriteとclose成功後だけ200を生成する。短い正のwriteは残量へ進め、0以下は失敗とし、write後のerrno分岐は行わない |
 | HTTP-72 | メモリと資源(採用案・2026-11-15更新) | 要求/CGI/一覧の既存上限を維持し、静的ファイル専用サイズ上限・独自の接続数上限・全体メモリ上限・件数による503を追加しない。HTTP-62〜64の保持・参照・swapを使い、確定した本文は送信完了まで必要な領域を保持し、その後に回収する。残る要求/送信バッファ等は不要時または接続破棄時に解放する。serialize時は元本文と生成文字列が一時的に共存し、全体メモリの一定上限は保証しない。接続処理でstd::bad_allocが起きたら、その接続の処理を中止し、fd・保持本文・送信バッファを回収してcloseする。500の再生成や追加確保を伴う復旧を行わず、ほかの接続を継続する。関連CGIは既存の停止/回収へ進める。他の例外を一律に同じ扱いへ変更する合意ではない。これだけでOSによる強制終了を防げるとはせず、負荷試験で資源量と回収を確認する |
-| HTTP-73 | ログ形式 | Loggerは[LEVEL] messageとし、暦日時を出力しない。ファイル出力なし・レベルによる絞り込みを維持する。/proc/uptimeをDateや暦日時へ流用せず、DateのHTTP-56の暫定案とは区別する |
+| HTTP-73 | ログ形式 | 出力方式・バッファ・API・既定レベルは[LG-01〜05](#logger-output)。Loggerは[LEVEL] messageとし、暦日時を出力しない。ファイル出力なし・レベルによる絞り込みを維持する。/proc/uptimeをDateや暦日時へ流用せず、DateのHTTP-56の暫定案とは区別する |
 | HTTP-74 | 受入条件と見直し | 04の通常接続/ファイル/負荷試験は未実施。部分送受信、EOF/RST、早期拒否後の応答受信、期限、計時失敗、ファイル処理中の他接続/CGIの進行、終了後のfd/所有メモリ回収を確認する。評価項目の空ページGETのSiege -bでAvailabilityが99.5%を超え、長時間の継続でメモリが増え続けず、接続がハングしないことを確認する。一括処理でイベントループが滞る、資源量/精度/可用性が基準を満たさない場合は採用案を見直し、影響するAPI/規則/試験を関連資料に揃えて記録する |
 
 根拠: [課題PDF](webserv.pdf) p.8〜9は常にノンブロッキング・単一poll・read/write後のerrnoによる分岐禁止・無期限ハング禁止・負荷耐性を要求し、通常のディスクファイルだけは準備通知を不要としている。[RFC 9112 §9.6](https://www.rfc-editor.org/rfc/rfc9112.html#section-9.6)の段階的な切断を参考にする。[Linux poll(2)](https://man7.org/linux/man-pages/man2/poll.2.html)では通常ファイルは常に準備完了となるため、pollへ登録してもディスクI/Oが非同期になるわけではない。経過時間の取得元は[proc_uptime(5)](https://man7.org/linux/man-pages/man5/proc_uptime.5.html)。8 KiB・60秒・1秒・100 ms・クラス構成・独自の全体上限を省く選択は課題/RFCの指定値ではなくチーム方針である。
@@ -2002,7 +2002,7 @@ Configの型・parse API・getter・所有関係はC-42で確定済み。HTTPの
 | クラス/表 | 責務 |
 |---|---|
 | `CgiExecutor` | pipe/fork/dup2/chdir/execveによる起動と環境変数の受け渡し。tasugiyaがプロセス制御、rysatoが環境変数の内容を担当する(CGI-91〜98)。所有権はCGI-99〜106、子の失敗時の明示的解放はCGI-123。起動失敗検出等は9/10の現時点の代替案に従う |
-| `Logger` | `info/warn/error`。レベルフィルタ。ファイル出力なし |
+| `Logger` | `debug/info/warn/error`。レベルフィルタ。ファイル出力なし。固定配列へためてEventLoopがpoll経由でstderrへ書く([LG-01〜05](#logger-output)) |
 | MIME タイプ表 | 拡張子→Content-Type。static 関数1個 |
 | ステータスコード表 | code→文言。HttpResponse 内の static 関数 |
 
@@ -2678,6 +2678,20 @@ private:
 };
 ```
 
+<a id="logger-output"></a>
+
+### Loggerの出力方式(2026-12-23合意)
+
+| ID | 項目 | 決定 |
+|---|---|---|
+| LG-01 | 書き込み方式 | Loggerはメモリ上のバッファにためるだけとし、書き込みはEventLoopがpoll経由で行う。バッファが空でないときだけfd 2をPOLLOUTで監視し(PollTargetのLOG)、通知された周にwriteを1回、最大512バイト行う。fd 2にはO_NONBLOCKを付けない。writeの戻り値が0以下、またはPOLLERR・POLLHUP・POLLNVALならerrnoを見ずにバッファを捨て、以後の出力を止める。起動エラー(ループ前、ST-05)と終了時のメッセージ(ループ後)だけは直接書く |
+| LG-02 | バッファ | 64 KiBの固定長配列と使用中の長さを持つ。入りきらないメッセージは捨てて件数を数え、空きができたら`[WARN] N log messages dropped`を1行追加する。確保を一切行わない |
+| LG-03 | API | 4つのレベルそれぞれに`const char*`版と`const std::string&`版を設ける。どちらも書式を整えて配列へコピーするだけで確保しない。catch節・回収処理ではリテラルだけを使い(EX-02)、変数を含むメッセージは回収処理の外で呼び出し側が組み立てる |
+| LG-04 | 出力先 | すべてのログをstderr(fd 2)へ出し、stdoutは使わない。CGIの子ではログを出さない(CGI-123) |
+| LG-05 | 既定レベルと設定 | 既定はINFOとし、mainで`setLevel`を固定値で呼ぶ。設定ファイルの項目・起動引数は追加しない。目安はINFO: 起動時のlisten先・要求ごとの1行(メソッド・パス・ステータス)、WARN: accept/pollの失敗・CGIの失敗/期限超過・接続単位で捕捉した例外、ERROR: 契約違反の500(WF-02・AI-04)・終了段階の上限超過(SD-05)、DEBUG: 開発中の詳細 |
+
+根拠: 課題PDFはpollを通さないread/writeを禁止し、待つ可能性のあるI/Oを単一pollで駆動することを求める。評価シートはイベント駆動の記述子としてsockets・pipes/FIFOsに加えTTYを明記し、pollを通さない読み書きを厳禁とする。一方でerrnoをログに出すことは認めている。端末・パイプへのwriteはCtrl-Sや遅い読み手でブロックし得る。fd 2のO_NONBLOCKは端末と共有するopen file description全体に効き([open(2)](https://man7.org/linux/man-pages/man2/open.2.html))、fcntlは`F_SETFL`・`O_NONBLOCK`・`FD_CLOEXEC`に限られて元のフラグを読めないため、付けない。stderrは診断出力用のストリームである([stdin(3)](https://man7.org/linux/man-pages/man3/stdin.3.html))。文字列リテラルは配列からポインターへの変換が完全一致として扱われ、`const char*`版が`std::string`版より優先される(C++98 [over.ics.rank])。実装・試験は未完了。
+
 <a id="other-signals"></a>
 
 ### SIGINT以外のシグナル(2026-12-23合意)
@@ -2728,7 +2742,7 @@ private:
 | ID | 項目 | 決定 |
 |---|---|---|
 | CD-01 | 管理コンテナ | listen・Client・CgiProcessはいずれも`std::vector<T*>`でEventLoopが所有する。周末削除はvectorの詰め直しで行う。新規Clientは`new Client` → `clients_.push_back`の順とし、push_backの`bad_alloc`ではそのClientをdeleteする(デストラクターがfdを閉じる、AC-03) |
-| CD-02 | pollfdsの添字と対象 | `pollfds_`と同じ順の`std::vector<PollTarget> targets_`を毎周再構築する。PollTargetは種類(LISTEN/CLIENT/CGI_IN/CGI_OUT)とポインターを持つ。これを決定事項の「fd→オブジェクトの対応表」の具体化とする。1つのCgiProcessがstdin/stdoutの2要素を持つため、CgiProcessもその場でdeleteせず完了の印を付け、Clientと同じく周末に削除する(PD-04を更新) |
+| CD-02 | pollfdsの添字と対象 | `pollfds_`と同じ順の`std::vector<PollTarget> targets_`を毎周再構築する。PollTargetは種類(LISTEN/CLIENT/CGI_IN/CGI_OUT/LOG)とポインターを持つ(LOGは[LG-01](#logger-output)のfd 2)。これを決定事項の「fd→オブジェクトの対応表」の具体化とする。1つのCgiProcessがstdin/stdoutの2要素を持つため、CgiProcessもその場でdeleteせず完了の印を付け、Clientと同じく周末に削除する(PD-04を更新) |
 | CD-03 | CgiProcessの公開API | `stdinFd`・`stdoutFd`(閉じたら-1)、`handleStdin`・`handleStdout`(準備通知後に各1回)、`checkDeadline`(10秒超過でabort(504))、`abort(code)`(最初の理由を保持し、パイプを閉じ、未回収ならSIGKILL、CGI-108)、`tryReap`(WNOHANG、CGI-109)、`takeResult`(既存)、`isFinished`(回収済みかつfdなし)、`client`・`attachClient`・`detachClient`。pid・fd・本文・開始時刻は`friend class CgiExecutor`としてstartが設定し、設定用の公開関数を設けない。1回のread/writeの大きさは論点15で決める |
 | CD-04 | Clientのメンバー | `fd_`・`state_`・`HttpRequest request_`・`pendingResponse_`・ヘッダー送信バッファと送信位置・`fileTask_`・`fileWriteTask_`・`autoindexTask_`・`recvEof_`(DC-02)・`ConnectionInfo conn_`・`const ServerConfig* server_`・`phaseStartedAt_`を持つ。期限の起点は`phaseStartedAt_`の1つとし、状態から上限を決める(受信・ファイル/一覧タスク・送信は60秒、DRAININGは1秒、WAITING_CGIはCgiProcess側の10秒) |
 | CD-05 | Clientの入口関数 | `startFileRead`・`startFileWrite`・`startAutoindex`・`beginWaitingCgi`・`prepareResponse`・`prepareResponseBySwap`(PD-01)、`handleEvent(revents, now)`、`stepTask(now)`(進めたらtrue)、`checkDeadline(now)`、`pollEvents()`(状態とrecvEof_から監視イベントを返す)、`state`・`fd`・`markClosing`・`request`・`connection`・`server`。タスクの開始失敗は既存どおりClient内でmakeErrorへ変換する |
@@ -2744,15 +2758,24 @@ CgiExecutorのstart APIは [03](reports/03_config_cgi_upload.md#cgi-api)、isChi
 
 ```cpp
 
-class Logger {
+class Logger { // 2026-12-23更新(LG-01〜05)
 public:
     enum Level { DEBUG, INFO, WARN, ERROR };
-    static void setLevel(Level l);
+    static void setLevel(Level l);           // mainで固定値INFOを設定(LG-05)
+    static void debug(const char* msg);      // リテラル用。確保なし(LG-03)
     static void debug(const std::string& msg);
+    static void info (const char* msg);
     static void info (const std::string& msg);
+    static void warn (const char* msg);
     static void warn (const std::string& msg);
+    static void error(const char* msg);
     static void error(const std::string& msg);
+    static bool hasPending();                // EventLoopがfd 2をPOLLOUTで監視するか(LG-01)
+    static void flushOnce(short revents);    // POLLOUT通知後にwriteを1回(最大512バイト)
     // 形式: [LEVEL] message (HTTP-73)
+private:
+    static void append(Level l, const char* msg, std::size_t len); // 固定配列へコピーするだけ
+    // 64 KiBの固定配列・使用中の長さ・捨てた件数・出力停止フラグ(LG-02)
 };
 ```
 

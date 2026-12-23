@@ -123,6 +123,10 @@ HTTP/1.2〜1.9の要求はHTTP/1.1と同じ規則で扱う(HTTP-04)。受信し�
 
 > **未実施の検証**: 「poll→各方向1回」の部分送受信・再通知・EOF/RST・ハングの有無は04で確認する。accept/poll自体の失敗処理は2026-12-11にAC-01〜05・PL-01〜04で合意済み。
 
+- **合意済み(LG-01〜05・2026-12-23)**: 正本は [RequirementsのLoggerの出力方式](../Requirements.md#logger-output)。
+  - 評価シートがTTYもpollを通さない読み書きの禁止対象に挙げているため、Loggerは64 KiBの固定配列にためるだけとし、EventLoopがバッファのあるときだけfd 2をPOLLOUTで監視して、1周に1回・最大512バイトをwriteする。fd 2にO_NONBLOCKは付けない(端末と共有し、元に戻せないため)。write失敗やPOLLERR/POLLHUPではerrnoを見ずにバッファを捨て、出力を止める。
+  - あふれたログは捨てて件数を後で1行出す。APIは`const char*`版と`std::string`版で、どちらも確保しない。出力先はstderr。既定レベルはINFOでmainの固定値。起動エラーと終了時のメッセージだけは直接書く。
+
 ## N6 クライアント切断・SIGPIPE・shutdown 【tasugiya, R:M, D:S, ★★★】
 
 **合意済み(HTTP-66・67)**: 正本は [Requirementsのネットワーク境界](../Requirements.md#http-network-boundary)。要求受信中の未完了EOFは破棄/close。完成後、または早期拒否の応答中のEOFはPOLLINを外して応答を続ける。通常ソケットのPOLLHUPだけで残りの要求データを捨てず、recv=0まで確認する。POLLERR/POLLNVALやI/O失敗はclose。
