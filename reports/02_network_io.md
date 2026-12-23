@@ -209,6 +209,8 @@ ClientはFileReadTaskを値メンバーfileTask_として持ち、両クラス�
 
 ---
 
+- **合意済み(FT-01〜03・2026-12-23)**: 正本は [Requirementsの読み取り対象のファイル種別の確認](../Requirements.md#file-type-check)。FileReadTask::startがopenの前に`stat`で通常ファイル(`S_ISREG`)であることを確認し、違えばfalse(静的は500、error_pageは内蔵HTML)。openは`O_RDONLY | O_NONBLOCK`。error_pageがFIFOでもopenでサーバー全体が止まらない([fifo(7)](https://man7.org/linux/man-pages/man7/fifo.7.html))。`fstat`は許可関数にないため、open前のパスへのstatで確認する。FileWriteTaskはO_EXCLの新規作成のため変更しない。
+
 ## この章の作業量サマリ
 
 | 区分 | 量 | コメント |

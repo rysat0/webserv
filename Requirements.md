@@ -835,6 +835,18 @@ getsocknameが失敗したら、EventLoopが新規接続のfdを一度だけclos
 - **rysato側への影響**: route・parseCgiOutput・makeError・prepareErrorPage・finishErrorPageの宣言と動作は変更しない。CGI-128の順序(errorStatus非0はmakeError、0はparseCgiOutput、失敗は502)もそのまま。変わるのは呼び出し側の記述だけ。
 - **確認したい点**: (1) routeの呼び出し側をEventLoopとしてよいか。(2) 要求解析のERRORをEventLoopがmakeError(code)へ変換してよいか。(3) parseCgiOutputをEventLoopから呼ぶ前提で、Routerの寿命(EventLoop内に1個、HTTP-63)に追加の要求がないか。
 
+<a id="file-type-check"></a>
+
+### 読み取り対象のファイル種別の確認(2026-12-23合意)
+
+| ID | 項目 | 決定 |
+|---|---|---|
+| FT-01 | 確認の場所 | FileReadTask::startの中で、openの前に`stat`を呼び、`S_ISREG`でなければfalseを返す。静的ファイルとerror_pageの両方に適用し、CGI-132の実行時の確認をこれで実装する。静的ファイルはRouterで確認済み(HTTP-20)のため、falseは差し替えの競合時だけで既存の500となる。error_pageがFIFO・デバイス・ディレクトリ等なら既存の失敗経路(元コードの内蔵HTML)へ進む。rysato側のAPIは変更しない |
+| FT-02 | openのフラグ | `open(path, O_RDONLY \| O_NONBLOCK)`とし、statの後にFIFOへ差し替えられてもopenでブロックしない。openの直後のFD_CLOEXECは既存どおり |
+| FT-03 | FileWriteTask | 変更しない。保存は既存の`O_CREAT \| O_EXCL \| O_WRONLY`による新規作成(HTTP-40)で、既存のFIFOを開く経路はない |
+
+根拠: 評価シートはpipes/FIFOsをpollを通さずに読み書きすることを厳禁とし、課題PDFは常に非ブロッキングであることを求め、通常のディスクファイルだけを除外する。FIFOのO_RDONLYのopenは書き込み側が現れるまでブロックし、O_NONBLOCK付きならすぐ戻る([fifo(7)](https://man7.org/linux/man-pages/man7/fifo.7.html))。O_NONBLOCKは通常ファイルには効果がない([open(2)](https://man7.org/linux/man-pages/man2/open.2.html))。許可関数に`fstat`はないため、openの前にパスへの`stat`で確認する([stat(2)](https://man7.org/linux/man-pages/man2/stat.2.html))。statとopenの間の差し替え(TOCTOU)は残るが、FT-02でopenのブロックは防ぐ。実装・試験は未完了。
+
 <a id="startup-procedure"></a>
 
 ### 起動処理と終了コード(2026-12-23合意)
@@ -963,6 +975,8 @@ Clientに通常ファイル読み取り中を示すREADING_FILEを追加する�
 | 進行 | step() | 最大8 KiBのreadを1回だけ行い、未完了・完了・失敗を区別して返す。EOFを検出したらcloseも確認し、成功した場合だけ完了とする |
 | 本文取得 | takeBody(body) | 完了した本文をswapで呼び出し側へ渡す |
 | 中止 | cancel() | 保持しているfdを閉じ、途中の本文を解放する |
+
+2026-12-23追加: startはopenの前に`stat`で`S_ISREG`を確認し、通常ファイルでなければfalseを返す。openは`O_RDONLY | O_NONBLOCK`とする([FT-01〜03](#file-type-check))。
 
 startの引数と戻り値は次の宣言で合意済み。
 
@@ -1938,7 +1952,7 @@ CGI-120〜127は**現時点で採用する代替案**。実装・実行環境・
 | CGI-129 | 失敗コード | スクリプト未発見404・読み取り不可403・パス長414等の既存分類を維持する。親側のpipe/fork/fcntl・計時・管理の失敗は500、子側の準備/exec失敗・非0終了/シグナル終了・パイプI/O失敗・出力上限超過・不正出力は502、10秒経過は504。複数の原因が発生しても最初に確定したコードを維持する。正常に返されたStatus: 404等はCgiResultの実行失敗ではない。 |
 | CGI-130 | error_pageの適用 | 出力検証後の最終コードが400〜599なら、CGIが正常に返したエラーも含め、指定ファイルの本文へ置き換える。未指定・読み取り失敗なら内蔵HTMLにする。元のコードを維持し、有効なCGIのStatus説明文は空文字列も保持する。200〜399には適用しない。1xxは既決定のCGI-74により先に502となる。不正出力をerror_pageで覆って元のCGIコードのまま受理しない。 |
 | CGI-131 | 置換する本文とヘッダー | エラーページはHTMLとして扱い、Content-Typeはtext/html、Content-Lengthは置換後のバイト数で生成する。元本文の情報を残さないため、CGI由来のContent-*、ETag、Last-Modified、Digest、Repr-Digestを大小文字を区別せず除去する。この一律除去は最小構成のチーム方針。その他の既存転送対象ヘッダー(Allow、WWW-Authenticate、Set-Cookie等)は保持する。200〜399の応答にはこの除去を行わない。 |
-| CGI-132 | エラーページの読み取り | 設定済みのファイルパスをそのまま使い、実行時に通常ファイルであることを確認して読む。空ファイルも読み取り成功なら空本文として採用する。失敗時は元コードの内蔵HTMLへ一度だけフォールバックし、再ルーティング・CGI実行・再帰的なエラー生成を行わない。CGIの8 MiB制限は元のstdoutに適用し、エラーページに新しいCGI専用上限は追加しない。 |
+| CGI-132 | エラーページの読み取り | 設定済みのファイルパスをそのまま使い、実行時に通常ファイルであることを確認して読む(確認はFileReadTask::startが行う、[FT-01](#file-type-check))。空ファイルも読み取り成功なら空本文として採用する。失敗時は元コードの内蔵HTMLへ一度だけフォールバックし、再ルーティング・CGI実行・再帰的なエラー生成を行わない。CGIの8 MiB制限は元のstdoutに適用し、エラーページに新しいCGI専用上限は追加しない。 |
 | CGI-133 | 内部の共通処理 | 2026-11-15更新: makeError(code)はコード/標準説明文の元応答だけを作り、設定参照/本文生成/読み取りを行わない。生成したエラーと正常なCGIの検証済み応答を共通のprepareErrorPageへ渡し、読み取りを行う経路はfinishErrorPageで本文を確定する。prepareErrorPageをClient側の共通送信準備で1回だけ呼び、finishErrorPage後は再準備せず送信する。旧applyErrorPage/readErrorPageは廃止し、ファイル読み取りをHttpResponseから外す。共通の入口はClient::prepareResponse(const HttpResponse&)とする。本文置換動作と一度だけの適用は維持し、CGI専用の重複実装を作らない |
 | CGI-134 | 応答を返せない場合 | クライアント切断時は停止・回収だけを行い、応答を生成しない。送信失敗後に別のエラー応答を追加送信しない。listen側のCLOEXEC設定失敗は起動失敗、acceptしたfdの設定失敗はその接続を閉じて監視へ登録しない。CGIパイプの設定失敗は上記の親500/子502の分類を使う。 |
 | CGI-135 | 結合の完了条件 | 04のCGI受入項目を実装後に満たすことを条件とする。正常なGET/POST・chunked入力、入出力の並行処理、出力検証・エラーコード・上限・期限、切断/半閉鎖/SIGINT、fd継承・子の回収・寿命、CGI実行中の静的配信を確認する。加えて正常なCGIの404/599の置換、200の非置換、エラーページ未指定/読取失敗/空ファイル、元本文の符号化等の除去とAllow等の保持、不正な404出力が502になることを確認する。9/10の代替案は実環境で検証し、必要なら方法を見直す。10項目の合意完了と、未実装の結合試験合格は別に扱う。 |
