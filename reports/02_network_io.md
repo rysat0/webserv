@@ -29,7 +29,8 @@ HTTP/1.2〜1.9の要求はHTTP/1.1と同じ規則で扱う(HTTP-04)。受信し�
   - listen先ごとに `socket` → FD_CLOEXEC → O_NONBLOCK → `SO_REUSEADDR` → `bind` → `listen(SOMAXCONN)` の順に作成し、どこで失敗しても作成済みのlisten fdをすべて閉じて起動失敗(終了コード1)とする。
   - SO_REUSEADDRはTIME_WAIT中の再bindを許すが、稼働中のlistenとの共有は許さない([socket(7)](https://man7.org/linux/man-pages/man7/socket.7.html))。同じポートで2つ目のwebservを起動すると、2つ目がbindエラーで終了し、1つ目は動き続ける。SO_REUSEPORTは使わない。
   - 引数なしは`./conf/default.conf`、引数1個はそのパス、2個以上・空文字列は使い方を表示して終了コード1。起動エラーはLoggerのレベルに関係なくstderrへ1行出し、listen失敗ではhost:port・手順・`strerror(errno)`を含める。
-  - 順序は、引数検証 → シグナル設定 → Config解析 → EventLoop生成と初期化関数によるlisten作成 → pollfdsの`reserve` → ループ → EventLoopのdeleteとmainからのreturn。`std::exit`は使わない(自動変数が破棄されないため)。SIGINTによる終了は終了コード0。
+  - 起動直後に、閉じている標準fd(0/1/2)を`/dev/null`で埋める(ST-08)。fd 2を閉じて起動するとソケットが2番になり、ログやCGIのstderrがクライアントへ流れるため。
+  - 順序は、標準fdの確保 → 引数検証 → シグナル設定 → Config解析 → EventLoop生成と初期化関数によるlisten作成 → pollfdsの`reserve` → ループ → EventLoopのdeleteとmainからのreturn。`std::exit`は使わない(自動変数が破棄されないため)。SIGINTによる終了は終了コード0。
 - **合意済み(AC-01〜05・2026-12-11)**: 正本は [Requirementsのacceptの手順](../Requirements.md#accept-procedure)。
   - 各listen fdにつき、POLLINの周に1回だけacceptする。ループすると2回目以降は準備確認のない呼び出しとなり、キューが空かどうかをerrnoなしで判定できないため。
   - listenソケットと接続ソケットの両方に`fcntl(fd, F_SETFL, O_NONBLOCK)`を設定する。poll後でもacceptまでに接続が消え得るため、listenソケットも非ブロッキングにする。Linuxではacceptした接続がO_NONBLOCKを継承しない([accept(2)](https://man7.org/linux/man-pages/man2/accept.2.html))。`accept4`は許可関数にない。
