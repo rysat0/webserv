@@ -160,6 +160,12 @@ HTTP/1.2〜1.9の要求はHTTP/1.1と同じ規則で扱う(HTTP-04)。受信し�
 - SIGCHLD: ハンドラー・SIG_IGNによる自動回収を追加せず、EventLoopがwaitpid(pid, &st, WNOHANG)で回収する(CGI-109・110)。実行中/回収待ちはpoll待ち時間を最大100 msとする(CGI-111)。
 - 子はexecve前にSIGPIPEをSIG_DFLへ戻す(CGI-117確定)。親のSIGPIPE無視は維持し、SIGCHLDをSIG_IGNにしない。
 
+- **合意済み(SD-01〜07・2026-12-23)**: 正本は [RequirementsのSIGINT後の終了段階](../Requirements.md#sigint-shutdown)。
+  - 終了段階も通常と同じループ・同じpollの呼び出し箇所を使う。fdが0個のpollは100 msの待機になる(fdが0個ならNULLを渡す)。
+  - SIGINTを検出した周に、受付とCGI起動の停止、listenのclose、全ClientのCLOSINGとタスクのcancel、全CGIの関連付け解除とabort(すぐにSIGKILL)を行う。
+  - 以後の各周はtryReapだけを行い、CGIが0個になったら抜ける。50周(約5秒)を超えたらログを出して抜け、残った子はinitに任せる。終了段階では計時・期限確認・ファイルタスクを行わない。
+  - 最後はmainでEventLoopをdeleteして`return 0`。
+
 ## N9 リソース管理・クラッシュ防止 【tasugiya(主)/共, R:M, D:M, ★★★】
 
 - 「どんな状況でもクラッシュ禁止」(メモリ不足含む)への設計: 

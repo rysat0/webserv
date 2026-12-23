@@ -874,7 +874,7 @@ getsocknameが失敗したら、EventLoopが新規接続のfdを一度だけclos
 | PL-01 | -1の判定 | pollが-1を返したら、errnoを見ずにSIGINTのフラグで判定する。フラグが立っていればCGI-118の終了処理へ進み、立っていなければ一時的な失敗(PL-02)として扱う |
 | PL-02 | 一時的な失敗の周 | reventsを読まず、イベント0件の周として扱う。期限確認・ファイルタスクの進行・周末削除は通常どおり行う。固定文字列のログを連続失敗の初回だけ出す。失敗回数によるサーバーの終了は行わない |
 | PL-03 | SIGINTの確認時期 | フラグは各周の先頭と、poll復帰直後(成功・失敗を問わず)に確認する。確認後poll開始前にSIGINTが届いた場合の遅れは、最大待ち時間100 ms(HTTP-70)の範囲として受け入れる |
-| PL-04 | 2回目のSIGINT | 終了処理中に再度SIGINTを受けても、フラグが立つだけで追加の動作はしない。CGI-118の終了処理はCGIの停止・回収で有限時間で終わるため、強制終了の経路は設けない |
+| PL-04 | 2回目のSIGINT | 終了処理中に再度SIGINTを受けても、フラグが立つだけで追加の動作はしない。CGI-118の終了処理はCGIの停止・回収で有限時間で終わるため、強制終了の経路は設けない。終了段階の上限は[SD-05](#sigint-shutdown)に従う |
 
 根拠: 課題PDFは単一poll・無期限ハング禁止・常時応答可能を求め、errno禁止はread/write後の規定である。pollの失敗原因はEINTR・ENOMEM・EFAULT・EINVAL([poll(2)](https://man7.org/linux/man-pages/man2/poll.2.html))で、EFAULTは誤り、EINVALは監視fd数が開いているfd数を超えないため設計上起きず、ENOMEMは一時的である。pollはハンドラーを持つシグナルで割り込まれると`SA_RESTART`にかかわらずEINTRで失敗する([signal(7)](https://man7.org/linux/man-pages/man7/signal.7.html))。ハンドラーを持つシグナルはSIGINTだけなので、フラグでSIGINTによる割り込みを判定できる。ハンドラーではフラグ設定だけを行う([signal-safety(7)](https://man7.org/linux/man-pages/man7/signal-safety.7.html))。確認とpollの間の競合を防ぐ`ppoll`は許可関数にない。sleep系の関数も許可関数にないため、失敗時に待って再試行する方式はとらない。実装・試験は未完了。
 
@@ -1923,7 +1923,7 @@ CGI-120〜127は**現時点で採用する代替案**。実装・実行環境・
 | CGI-115 | 古いpoll通知と削除時期 | イベント処理前に管理オブジェクトと現fdの有効性を確認し、閉じたものをスキップする。Clientの削除はCLOSINGとしてその周の最後まで遅らせ、CgiProcessの削除は現在のpoll結果の処理後まで遅らせる。解放済みオブジェクト・再利用fdを古い通知で操作しない |
 | CGI-116 | CGIのfd継承 | listen・acceptソケットと全CGIパイプに生成時F_SETFD/FD_CLOEXECを設定し、FileReadTask/FileWriteTaskの通常ファイルfdにもopen直後に設定する。子はstdin/stdoutをdup2で0/1へ接続し元の不要端を閉じ、0/1/2のFD_CLOEXECを解除して標準入出力・stderrを継承する。不要fdはexecve成功時に閉じ、設定失敗は成功扱いにしない |
 | CGI-117 | 親子のシグナル設定と対象 | 親のSIGPIPE無視を維持し、子はexecve前にSIGPIPEをSIG_DFLへ戻す。SIGCHLDをSIG_IGNにしない。管理対象はWebservが直接起動したCGIの子とし、孫プロセス列挙・プロセスグループ管理は追加しない |
-| CGI-118 | SIGINT終了時のCGI回収 | 新規受付・CGI起動を止め、listen/Clientを閉じて関連付けを外し、実行中CGIを打ち切る。同じEventLoopの終了段階で全直接の子を回収してからWebservを終了し、未回収のままループを抜けない |
+| CGI-118 | SIGINT終了時のCGI回収 | 新規受付・CGI起動を止め、listen/Clientを閉じて関連付けを外し、実行中CGIを打ち切る。同じEventLoopの終了段階で全直接の子を回収してからWebservを終了し、未回収のままループを抜けない。例外として終了段階が50周を超えた場合だけ、ログを出してループを抜ける([SD-01〜07](#sigint-shutdown)) |
 | CGI-119 | 使用不可の関数 | ユーザー確認により_exitとclock_gettimeはともに使用不可とする。子の終了・時間計測はこの制約の下でCGI-120〜127の現時点の採用案に従う |
 | CGI-120 | 起動・計時の代替案の位置付け | CGI-121〜127は現時点で採用する代替案とし、実装・実行環境・動作確認の結果によって方法や具体的な処理を見直し得る。動作確認済み・最終固定とは扱わず、変更時は理由・影響・検証結果を関連資料に揃えて記録する。_exit/clock_gettime使用不可の制約は維持する |
 | CGI-121 | 子の起動失敗とmainへの戻り方(現時点の採用案) | 子のSIGPIPE復元・dup2・fd設定/close・chdir・execve等の失敗では、子フラグを用いてmainまでreturnで戻る。isChildProcessを各呼び出し元が最初に確認し、HTTP応答・残りのイベント処理・親用cleanupへ進まない。起動時の一時fdと自動変数を解放し、mainでCGI-123の子専用解放後にreturn 127で終了する |
@@ -2677,6 +2677,22 @@ private:
     // 読み取り中にヘッダー8 KiB・stdout全体8 MiBの上限を検査
 };
 ```
+
+<a id="sigint-shutdown"></a>
+
+### SIGINT後の終了段階(2026-12-23合意)
+
+| ID | 項目 | 決定 |
+|---|---|---|
+| SD-01 | pollの呼び出し | 終了段階も通常と同じ`run()`のループと同じpollの呼び出し箇所を使い、終了専用のpollを置かない。終了段階ではlisten・Client・CGIパイプが閉じているため、再構築したpollfdsは空となり、pollは最大100 msの待機だけを行う。fdが0個のときは`&v[0]`ではなくNULLを渡す |
+| SD-02 | 終了段階に入る処理 | SIGINTを検出した周に1回だけ、(1) 終了段階のフラグを立てて新規accept・CGI起動を止める、(2) listen fdをすべて閉じる、(3) 全ClientをCLOSINGにし、タスクをcancelする(保存途中のファイルは削除、WF-01・AI-01)、(4) 全CgiProcessの関連付けを外してabortする(パイプを閉じ、未回収ならSIGKILL)、(5) 周末削除でClientを解放する |
+| SD-03 | SIGKILLの時期 | 終了段階に入る時点ですぐにSIGKILLを送る。SIGTERMによる猶予は設けない |
+| SD-04 | 終了段階の各周 | 残るCgiProcessに`tryReap`を呼び、ECHILDは回収対象なしとして完了扱いにする(CGI-110)。`isFinished`のものを周末に削除し、CgiProcessが0個になったらループを抜ける。最初からCGIがなければ待たずに抜ける |
+| SD-05 | 回収できない場合の上限 | 終了段階の周を数え、50周(100 ms×50、約5秒)を超えたら固定文字列のログを出してループを抜ける。時刻ではなく周の数で数え、計時の失敗(TM-04)に左右されない。2回目のSIGINTでpollが早く戻り待ち時間が短くなることは受け入れる。残った子はinitに引き取られて回収される |
+| SD-06 | 終了段階の計時 | 終了段階では時刻の取得・期限確認・ファイルタスクの処理を行わない。CGIの10秒の期限も確認しない |
+| SD-07 | 最後の解放 | ループを抜けたら`run()`から戻り、mainでEventLoopをdeleteして`return 0`とする(ST-07)。デストラクターはfd・メモリの解放だけを行い、kill・waitpidは行わない。SD-05の上限超過で残ったCgiProcessもここでdeleteする |
+
+根拠: 評価シートは単一のpollをmain loopに置くことを確認し、課題PDFは予期しない終了の禁止と終了前のヒープ解放を求める。SIGKILLは捕捉・無視できず([signal(7)](https://man7.org/linux/man-pages/man7/signal.7.html))、送れば子はほぼすぐ終了するが、割り込み不能なスリープ中は遅れ得る。WNOHANG付きwaitpidの失敗は実質ECHILDとEINVAL(options誤り)であり、親が先に終了した子はinit(またはsubreaper)に引き取られて回収される([wait(2)](https://man7.org/linux/man-pages/man2/waitpid.2.html))。`poll(NULL, 0, 100)`はfdが0個でもタイムアウトまで待って0を返すことをこの環境で確認した([poll(2)](https://man7.org/linux/man-pages/man2/poll.2.html))。sleep系の関数は許可関数にない。実装・試験は未完了。
 
 <a id="clock-per-round"></a>
 
