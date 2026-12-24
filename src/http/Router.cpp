@@ -2,9 +2,7 @@
 #include "config/ServerConfig.hpp"
 #include "config/LocationConfig.hpp"
 
-#include <cstddef>
-#include <vector>
-#include <set>
+
 
 const LocationConfig* Router::findLocation(const std::string& urlPath, const ServerConfig& config) const
 {
@@ -39,4 +37,389 @@ bool Router::isMethodAllowed(const std::string& method, const LocationConfig& lo
     if (allowedMethods.count(method) != 0)
         return true;
     return false;
+}
+
+
+std::string Router::buildAllow(const LocationConfig& location) const
+{
+    const std::string methods[] = {"GET", "POST", "DELETE"};
+    std::string allow;
+    std::size_t i = 0;
+
+    while (i < sizeof(methods) / sizeof(methods[0]))
+    {
+        if (this->isMethodAllowed(methods[i], location) == true)
+        {
+            if (allow.empty() == false)
+                allow += ", ";
+            allow += methods[i];
+        }
+        ++i;
+    }
+
+    return allow;
+}
+
+std::string Router::resolvePath(const std::string& urlPath, const LocationConfig& location) const
+{
+    // get absolute path
+    const std::string& basePath = location.getBasePath();
+
+    // alias
+    if (location.getPathMode() == LocationConfig::ALIAS)
+    {
+        const std::string& prefix = location.getPath();
+
+        return (basePath + urlPath.substr(prefix.size()));
+    }
+
+    // root
+    std::string path = basePath;
+
+    while (path.empty() == false && path[path.size() - 1] == '/')
+        path.erase(path.size() - 1);
+
+    path += urlPath;
+
+    return path;
+}
+
+std::string Router::getMimeType(const std::string& path)
+{
+    //最後の拡張子を採用したいのでrfindで最後から検索
+    const std::size_t dot = path.rfind('.');
+    const std::size_t slash = path.rfind('/');
+
+    if (dot == std::string::npos)
+        return "application/octet-stream";
+
+    if (slash != std::string::npos && dot < slash)
+        return "application/octet-stream";
+
+    //extension
+    std::string extension = path.substr(dot + 1);
+    std::size_t i = 0;
+
+    while (i < extension.size())
+    {
+        if (extension[i] >= 'A' && extension[i] <= 'Z')
+            extension[i] = static_cast<char>(extension[i] - 'A' + 'a');
+        ++i;
+    }
+
+    if (extension == "html" || extension == "htm")
+        return "text/html";
+    if (extension == "css")
+        return "text/css";
+    if (extension == "js" || extension == "mjs")
+        return "text/javascript";
+    if (extension == "json")
+        return "application/json";
+    if (extension == "txt")
+        return "text/plain";
+    if (extension == "xml")
+        return "application/xml";
+    if (extension == "png")
+        return "image/png";
+    if (extension == "jpg" || extension == "jpeg")
+        return "image/jpeg";
+    if (extension == "gif")
+        return "image/gif";
+    if (extension == "svg")
+        return "image/svg+xml";
+    if (extension == "ico")
+        return "image/vnd.microsoft.icon";
+    if (extension == "pdf")
+        return "application/pdf";
+
+    return "application/octet-stream";
+}
+
+int Router::fileErrorStatus(int errorCode)
+{
+    // not found
+    // ENOENT file isnt exsisting, ENOTDIR some part of path isnt dir
+    if (errorCode == ENOENT || errorCode == ENOTDIR)
+        return 404;
+
+    // forbidden
+    // EACCES access denied, EPERM operation is not allowed
+    if (errorCode == EACCES || errorCode == EPERM)
+        return 403;
+
+    // URI too long
+    if (errorCode == ENAMETOOLONG)
+        return 414;
+
+    // internal server error
+    // error cant define
+    return 500;
+}
+
+int Router::checkStaticTarget(const std::string& path, bool& isDirectory)
+{
+    // store file info
+    struct stat info;
+    isDirectory = false;
+
+    if (stat(path.c_str(), &info) == -1)
+    {
+        const int errorCode = errno;
+        return Router::fileErrorStatus(errorCode);
+    }
+
+    if (S_ISDIR(info.st_mode))
+    {
+        isDirectory = true;
+        return 0;
+    }
+
+    // normal file or not
+    if (S_ISREG(info.st_mode) == false)
+        return 403;
+
+    // readable or not
+    if (access(path.c_str(), R_OK) == -1)
+    {
+        const int errorCode = errno;
+        return Router::fileErrorStatus(errorCode);
+    }
+
+    return 0;
+}
+
+std::string Router::encodeUrlPath(const std::string& path)
+{
+    const char hex[] = "0123456789ABCDEF";
+    std::string encoded;
+    std::size_t i = 0;
+
+    while (i < path.size())
+    {
+        const unsigned char c = static_cast<unsigned char>(path[i]);
+
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+            || c == '-' || c == '.' || c == '_' || c == '~' || c == '/')
+        {
+            encoded += static_cast<char>(c);
+        }
+        else
+        {
+            encoded += '%';
+            encoded += hex[c / 16];
+            encoded += hex[c % 16];
+        }
+        ++i;
+    }
+
+    return encoded;
+}
+
+HttpResponse Router::makeDirectoryRedirect(const HttpRequest& request, const ConnectionInfo& connection)
+{
+    HttpResponse response;
+    std::ostringstream url;
+
+    url.imbue(std::locale::classic());
+
+    const std::string host = request.getHeader("Host");
+
+    url << "http://";
+
+    if (host.empty() == false)
+    {
+        url << host;
+    }
+    else
+    {
+        url << connection.serverAddr;
+        url << ":";
+        url << connection.serverPort;
+    }
+
+    url << Router::encodeUrlPath(request.getPath());
+    // dir なので最後に'/'追加
+    url << "/";
+
+    const std::string& query = request.getQueryString();
+
+    if (query.empty() == false)
+    {
+        url << "?";
+        url << query;
+    }
+
+    response.setStatus(301);
+    response.setHeader("Location", url.str());
+    response.setBody("", "");
+
+    // 301 Moved Permanently
+
+    return response;
+}
+
+int Router::findIndexFile(const std::string& directoryPath, const LocationConfig& location, std::string& indexPath, bool& found)
+{
+    found = false;
+
+    std::string path = directoryPath;
+
+    // generate index file path
+    if (path.empty() == false && path[path.size() - 1] != '/')
+        path += '/';
+
+    path += location.getIndex();
+
+    struct stat info;
+
+    if (stat(path.c_str(), &info) == -1)
+    {
+        const int errorCode = errno;
+
+        if (errorCode == ENOENT)
+            return 0;
+
+        return Router::fileErrorStatus(errorCode);
+    }
+
+    // normal file
+    if (S_ISREG(info.st_mode) == false)
+        return 403;
+
+    // readable
+    if (access(path.c_str(), R_OK) == -1)
+    {
+        const int errorCode = errno;
+        return Router::fileErrorStatus(errorCode);
+    }
+
+    indexPath = path;
+    found = true;
+
+    return 0;
+}
+
+RouteResult Router::handleMissingIndex(const std::string& directoryPath, const std::string& urlPath, const LocationConfig& location, HttpResponse& response, AutoindexRequest& autoindex)
+{
+    if (location.getAutoindex() == false)
+    {
+        response = HttpResponse::makeError(403);
+        return RESPONSE_READY;
+    }
+
+    autoindex.path = directoryPath;
+    autoindex.urlPath = urlPath;
+
+    return AUTOINDEX_REQUIRED;
+}
+
+RouteResult Router::handleGet(const HttpRequest& request, const LocationConfig& location, const ConnectionInfo& connection,
+    HttpResponse& response, CgiRequest& cgi, FileReadRequest& file, AutoindexRequest& autoindex) const
+{
+    // TODO: CGI handling
+    (void)cgi;
+
+    if (location.getCgiExtension().empty() == false)
+    {
+        response = HttpResponse::makeError(501);
+        return RESPONSE_READY;
+    }
+
+    // Resolve file path
+    const std::string& urlPath = request.getPath();
+    std::string path = this->resolvePath(urlPath, location);
+
+    // Check file type and permissions
+    bool isDirectory = false;
+    int errorStatus = Router::checkStaticTarget(path, isDirectory);
+
+    if (errorStatus != 0)
+    {
+        response = HttpResponse::makeError(errorStatus);
+        return RESPONSE_READY;
+    }
+
+    // Directory handling
+    if (isDirectory)
+    {
+        if (urlPath[urlPath.size() - 1] != '/')
+        {
+            response = Router::makeDirectoryRedirect(request, connection);
+            return RESPONSE_READY;
+        }
+
+        std::string indexPath;
+        bool found = false;
+
+        errorStatus = Router::findIndexFile(path, location, indexPath, found);
+
+        if (errorStatus != 0)
+        {
+            response = HttpResponse::makeError(errorStatus);
+            return RESPONSE_READY;
+        }
+
+        if (found == false)
+        {
+            return Router::handleMissingIndex(
+                path, urlPath, location, response, autoindex);
+        }
+
+        path = indexPath;
+    }
+
+    // Prepare file read request
+    file.path = path;
+    file.contentType = Router::getMimeType(path);
+
+    return FILE_READ_REQUIRED;
+}
+
+RouteResult Router::route(const HttpRequest& request, const ServerConfig& config, const ConnectionInfo& connection,
+    HttpResponse& response, CgiRequest& cgi, FileReadRequest& file, FileWriteRequest& write, AutoindexRequest& autoindex)
+{
+    // TODO: POST handling
+    (void)write;
+
+    // Find location
+    const LocationConfig* location = this->findLocation(request.getPath(), config);
+
+    if (location == NULL)
+    {
+        response = HttpResponse::makeError(404);
+        return RESPONSE_READY;
+    }
+
+    // Check allowed methods
+    const std::string& method = request.getMethod();
+
+    if (this->isMethodAllowed(method, *location) == false)
+    {
+        response = HttpResponse::makeError(405);
+        response.setHeader("Allow", this->buildAllow(*location));
+
+        return RESPONSE_READY;
+    }
+
+    // Config redirect
+    if (location->getKind() == LocationConfig::REDIRECT)
+    {
+        response.reset();
+        response.setStatus(location->getRedirectCode());
+        response.setHeader("Location", location->getRedirectUrl());
+        response.setBody("", "");
+
+        return RESPONSE_READY;
+    }
+
+    // GET
+    if (method == "GET")
+    {
+        return this->handleGet(request, *location, connection, response, cgi, file, autoindex);
+    }
+
+    // TODO: POST and DELETE
+    response = HttpResponse::makeError(501);
+
+    return RESPONSE_READY;
 }
