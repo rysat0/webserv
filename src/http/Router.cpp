@@ -418,8 +418,59 @@ RouteResult Router::route(const HttpRequest& request, const ServerConfig& config
         return this->handleGet(request, *location, connection, response, cgi, file, autoindex);
     }
 
-    // TODO: POST and DELETE
+    // DELETE
+    if (method == "DELETE")
+    {
+        return this->handleDelete(request, *location, response);
+    }
+
+    // TODO: POST handling
     response = HttpResponse::makeError(501);
+
+    return RESPONSE_READY;
+}
+
+RouteResult Router::handleDelete(const HttpRequest& request, const LocationConfig& location, HttpResponse& response) const
+{
+    const std::string path = this->resolvePath(request.getPath(), location);
+
+    struct stat info;
+
+    // Check target
+    if (stat(path.c_str(), &info) == -1)
+    {
+        const int errorCode = errno;
+
+        response = HttpResponse::makeError(
+            Router::fileErrorStatus(errorCode));
+
+        return RESPONSE_READY;
+    }
+
+    // Only regular files can be deleted
+    if (S_ISREG(info.st_mode) == false)
+    {
+        response = HttpResponse::makeError(403);
+        return RESPONSE_READY;
+    }
+
+    // Delete file
+    if (std::remove(path.c_str()) != 0)
+    {
+        const int errorCode = errno;
+        int errorStatus = Router::fileErrorStatus(errorCode);
+
+        // Read-only File System
+        if (errorCode == EROFS)
+            errorStatus = 403;
+
+        response = HttpResponse::makeError(errorStatus);
+        return RESPONSE_READY;
+    }
+
+    // Delete success
+    response.reset();
+    response.setStatus(204);
 
     return RESPONSE_READY;
 }

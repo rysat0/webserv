@@ -15,6 +15,7 @@
 #include <set>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <cstdio>
 
 class ServerConfig;
 class LocationConfig;

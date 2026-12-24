@@ -123,8 +123,7 @@ static void testRedirects(Router& router, const ServerConfig& server)
 static void testPendingMethods(Router& router, const ServerConfig& server)
 {
     checkResponse(run(router, server, "POST", "/upload"), server, "501 Not Implemented");
-    checkResponse(run(router, server, "DELETE", "/docs/missing"), server, "501 Not Implemented");
-}
+    checkResponse(run(router, server, "DELETE", "/docs/missing"), server, "404 Not Found");}
 
 int main()
 {
