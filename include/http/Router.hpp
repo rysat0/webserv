@@ -5,7 +5,9 @@
 #include "http/HttpResponse.hpp"
 #include "net/ConnectionInfo.hpp"
 #include "tasks/FileTaskRequests.hpp"
+#include "config/LocationConfig.hpp"
 
+#include <utility>
 #include <sstream>
 #include <locale>
 #include <string>
@@ -18,7 +20,6 @@
 #include <cstdio>
 
 class ServerConfig;
-class LocationConfig;
 
 struct CgiRequest;
 
@@ -69,11 +70,25 @@ class Router
         static RouteResult handleMissingIndex(const std::string& directoryPath, const std::string& urlPath, const LocationConfig& location, HttpResponse& response, AutoindexRequest& autoindex);
 
         // HTTP method handlers
-        RouteResult handleGet(const HttpRequest& request, const LocationConfig& location, const ConnectionInfo& connection,
-            HttpResponse& response, CgiRequest& cgi, FileReadRequest& file, AutoindexRequest& autoindex) const;
-        RouteResult handlePost(const HttpRequest& request, const LocationConfig& location, const ConnectionInfo& connection,
-            HttpResponse& response, CgiRequest& cgi, FileWriteRequest& write) const;
+        RouteResult handleGet(const HttpRequest& request, const LocationConfig& location, const ConnectionInfo& connection, HttpResponse& response, CgiRequest& cgi, FileReadRequest& file, AutoindexRequest& autoindex) const;
+        RouteResult handlePost(const HttpRequest& request, const LocationConfig& location, const ConnectionInfo& connection, HttpResponse& response, CgiRequest& cgi, FileWriteRequest& write) const;
         RouteResult handleDelete(const HttpRequest& request, const LocationConfig& location, HttpResponse& response) const;
+
+        // Upload
+        static int extractUploadFilename(const std::string& rawFilename, std::string& filename);
+        static bool isValidBoundary(const std::string& boundary);
+        static std::string toLowerAscii(const std::string& value);
+        static void skipWhitespace(const std::string& text, std::size_t& pos);
+        static bool readUploadToken(const std::string& text, std::size_t& pos, std::string& token);
+        static bool readParameterValue(const std::string& text, std::size_t& pos, std::string& value, bool isFilename);
+        static bool parseParameter(const std::string& text, std::size_t& pos, std::string& name, std::string& value);
+        static int extractBoundary(const std::string& contentType, std::string& boundary);
+        static int parseContentDisposition(const std::string& text, std::string& fieldName, std::string& filename);
+        static int parsePartHeaders(const std::string& body, std::size_t& pos, std::string& fieldName, std::string& filename);
+        static bool findMultipartBoundary(const std::string& body, const std::string& boundary, std::size_t& pos, std::size_t& contentEnd, bool& isFinal);
+        static int parseMultipart(const std::string& body, const std::string& boundary, std::string& filename, std::string& fileBody);
+        static int prepareUpload(const HttpRequest& request, const LocationConfig& location,  FileWriteRequest& write);
+
 
         // CGI
         int findCgiScript(const std::string& urlPath, const LocationConfig& location, CgiTarget& target, bool& found) const;

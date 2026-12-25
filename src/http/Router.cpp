@@ -378,8 +378,6 @@ RouteResult Router::handleGet(const HttpRequest& request, const LocationConfig& 
 RouteResult Router::route(const HttpRequest& request, const ServerConfig& config, const ConnectionInfo& connection,
     HttpResponse& response, CgiRequest& cgi, FileReadRequest& file, FileWriteRequest& write, AutoindexRequest& autoindex)
 {
-    // TODO: POST handling
-    (void)write;
 
     // Find location
     const LocationConfig* location = this->findLocation(request.getPath(), config);
@@ -418,13 +416,19 @@ RouteResult Router::route(const HttpRequest& request, const ServerConfig& config
         return this->handleGet(request, *location, connection, response, cgi, file, autoindex);
     }
 
+    // POST
+    if (method == "POST")
+    {
+        return this->handlePost(
+            request, *location, connection, response, cgi, write);
+    }
+
     // DELETE
     if (method == "DELETE")
     {
         return this->handleDelete(request, *location, response);
     }
 
-    // TODO: POST handling
     response = HttpResponse::makeError(501);
 
     return RESPONSE_READY;
