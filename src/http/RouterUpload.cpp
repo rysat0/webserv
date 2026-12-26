@@ -618,28 +618,94 @@ int Router::prepareUpload(const HttpRequest& request, const LocationConfig& loca
     return 0;
 }
 
-RouteResult Router::handlePost(const HttpRequest& request, const LocationConfig& location, const ConnectionInfo& connection, HttpResponse& response, CgiRequest& cgi, FileWriteRequest& write) const
+RouteResult Router::handlePost(const HttpRequest& request, const LocationConfig& location,
+    const ConnectionInfo& connection, HttpResponse& response, CgiRequest& cgi, FileWriteRequest& write) const
 {
-    (void)connection;
-    (void)cgi;
-
-    // CGI
-    if (location.getUploadPath().empty())
+    // Upload
+    if (location.getUploadPath().empty() == false)
     {
-        // TODO: CGI handling
-        response = HttpResponse::makeError(501);
+        const int uploadStatus = Router::prepareUpload(request, location, write);
+
+        if (uploadStatus != 0)
+        {
+            response = HttpResponse::makeError(uploadStatus);
+            return RESPONSE_READY;
+        }
+
+        return FILE_WRITE_REQUIRED;
+    }
+
+    // Find CGI script
+    const std::string& urlPath = request.getPath();
+
+    CgiTarget target;
+    bool cgiFound = false;
+
+    int status = this->findCgiScript(urlPath, location, target, cgiFound);
+
+    // Check non-CGI target
+    if (status == 0 && cgiFound == false)
+    {
+        const std::string path = this->resolvePath(urlPath, location);
+
+        bool isDirectory = false;
+
+        status = Router::checkStaticTarget(path, isDirectory);
+
+        // Directory handling
+        if (status == 0 && isDirectory)
+        {
+            std::string indexPath;
+            bool indexFound = false;
+
+            status = Router::findIndexFile(path, location, indexPath, indexFound);
+
+            // Missing index
+            if (status == 0 && indexFound == false)
+                status = 403;
+
+            // Check whether index is CGI
+            if (status == 0)
+            {
+                std::string indexUrl = urlPath;
+
+                if (indexUrl[indexUrl.size() - 1] != '/')
+                    indexUrl += '/';
+
+                indexUrl += location.getIndex();
+
+                status = this->findCgiScript(indexUrl, location, target, cgiFound);
+            }
+        }
+    }
+
+    // Non-CGI target
+    if (status == 0 && cgiFound == false)
+    {
+        response = HttpResponse::makeError(405);
+
+        std::string allow;
+
+        if (this->isMethodAllowed("GET", location))
+            allow = "GET";
+
+        response.setHeader("Allow", allow);
+
         return RESPONSE_READY;
     }
 
-    // Prepare upload
-    const int status = Router::prepareUpload(
-        request, location, write);
+    // Prepare CGI request
+    if (status == 0)
+    {
+        status = this->prepareCgiRequest(request, location, connection, target, cgi);
+    }
 
+    // Error response
     if (status != 0)
     {
         response = HttpResponse::makeError(status);
         return RESPONSE_READY;
     }
 
-    return FILE_WRITE_REQUIRED;
+    return CGI_REQUIRED;
 }

@@ -316,63 +316,94 @@ RouteResult Router::handleMissingIndex(const std::string& directoryPath, const s
 RouteResult Router::handleGet(const HttpRequest& request, const LocationConfig& location, const ConnectionInfo& connection,
     HttpResponse& response, CgiRequest& cgi, FileReadRequest& file, AutoindexRequest& autoindex) const
 {
-    // TODO: CGI handling
-    (void)cgi;
-
-    if (location.getCgiExtension().empty() == false)
-    {
-        response = HttpResponse::makeError(501);
-        return RESPONSE_READY;
-    }
-
-    // Resolve file path
     const std::string& urlPath = request.getPath();
-    std::string path = this->resolvePath(urlPath, location);
 
-    // Check file type and permissions
-    bool isDirectory = false;
-    int errorStatus = Router::checkStaticTarget(path, isDirectory);
+    CgiTarget target;
+    bool cgiFound = false;
 
-    if (errorStatus != 0)
+    // Find CGI script
+    int status = this->findCgiScript(urlPath, location, target, cgiFound);
+
+    if (status != 0)
     {
-        response = HttpResponse::makeError(errorStatus);
+        response = HttpResponse::makeError(status);
         return RESPONSE_READY;
     }
 
-    // Directory handling
-    if (isDirectory)
+    // Static file or directory
+    if (cgiFound == false)
     {
-        if (urlPath[urlPath.size() - 1] != '/')
+        std::string path = this->resolvePath(urlPath, location);
+
+        bool isDirectory = false;
+        status = Router::checkStaticTarget(path, isDirectory);
+
+        if (status != 0)
         {
-            response = Router::makeDirectoryRedirect(request, connection);
+            response = HttpResponse::makeError(status);
             return RESPONSE_READY;
         }
 
-        std::string indexPath;
-        bool found = false;
-
-        errorStatus = Router::findIndexFile(path, location, indexPath, found);
-
-        if (errorStatus != 0)
+        // Directory handling
+        if (isDirectory)
         {
-            response = HttpResponse::makeError(errorStatus);
-            return RESPONSE_READY;
+            // Redirect to trailing slash
+            if (urlPath[urlPath.size() - 1] != '/')
+            {
+                response = Router::makeDirectoryRedirect(request, connection);
+                return RESPONSE_READY;
+            }
+
+            // Find index file
+            std::string indexPath;
+            bool indexFound = false;
+
+            status = Router::findIndexFile(path, location, indexPath, indexFound);
+
+            if (status != 0)
+            {
+                response = HttpResponse::makeError(status);
+                return RESPONSE_READY;
+            }
+
+            // Missing index
+            if (indexFound == false)
+            {
+                return Router::handleMissingIndex(path, urlPath, location, response, autoindex);
+            }
+
+            path = indexPath;
+
+            // Check whether index is CGI
+            status = this->findCgiScript(urlPath + location.getIndex(), location, target, cgiFound);
+
+            if (status != 0)
+            {
+                response = HttpResponse::makeError(status);
+                return RESPONSE_READY;
+            }
         }
 
-        if (found == false)
+        // Prepare static file read request
+        if (cgiFound == false)
         {
-            return Router::handleMissingIndex(
-                path, urlPath, location, response, autoindex);
-        }
+            file.path = path;
+            file.contentType = Router::getMimeType(path);
 
-        path = indexPath;
+            return FILE_READ_REQUIRED;
+        }
     }
 
-    // Prepare file read request
-    file.path = path;
-    file.contentType = Router::getMimeType(path);
+    // Prepare CGI request
+    status = this->prepareCgiRequest(request, location, connection, target, cgi);
 
-    return FILE_READ_REQUIRED;
+    if (status != 0)
+    {
+        response = HttpResponse::makeError(status);
+        return RESPONSE_READY;
+    }
+
+    return CGI_REQUIRED;
 }
 
 RouteResult Router::route(const HttpRequest& request, const ServerConfig& config, const ConnectionInfo& connection,

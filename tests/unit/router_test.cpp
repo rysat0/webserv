@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 #include <sstream>
+#include <set>
 
 struct Result
 {
@@ -15,25 +16,28 @@ struct Result
     FileReadRequest file;
     AutoindexRequest listing;
     FileWriteRequest write;
+    CgiRequest cgi;
 
 };
 
-static Result runRaw(Router& router, const ServerConfig& server,
-                     const std::string& raw)
+static Result runRaw(Router& router, const ServerConfig& server, const std::string& raw)
 {
     HttpRequest request(1024);
+
     request.appendData(raw.data(), raw.size());
     assert(request.getState() == HttpRequest::COMPLETE);
 
-    ConnectionInfo connection = {"127.0.0.1", "127.0.0.1", 8080};
-    CgiRequest cgi;
+    ConnectionInfo connection = {
+        "192.0.2.1", "127.0.0.1", 8080
+    };
+
     Result result;
 
     result.response.setHeader("X-Old", "stale");
 
     result.kind = router.route(
         request, server, connection, result.response,
-        cgi, result.file, result.write, result.listing);
+        result.cgi, result.file, result.write, result.listing);
 
     return result;
 }
@@ -266,6 +270,178 @@ static void testUploads(Router& router, const ServerConfig& server)
         server, unsupported);
 }
 
+static std::set<std::string> envSet(const Result& r)
+{
+    return std::set<std::string>(
+        r.cgi.environment.begin(),
+        r.cgi.environment.end());
+}
+
+static void testCgi(Router& router, const ServerConfig& server)
+{
+    const std::string app = "/cgi/docs/app.py";
+    const std::string binary("A\0B", 3);
+
+    // Chunked POST with CGI headers
+    Result r = runRaw(router, server,
+        "POST /cgi/docs/app.py/extra?q=a%20b HTTP/1.1\r\n"
+        "Host: Example.COM:9999\r\n"
+        "Transfer-Encoding: chunked\r\n"
+        "Content-Type: text/plain; charset=UTF-8\r\n"
+        "X-Test: AbC\r\n"
+        "X-Test2: skip\r\n"
+        "X_Debug: skip\r\n"
+        "Connection: X-Test2\r\n"
+        "Connection: X-Other\r\n"
+        "X-Other: skip\r\n"
+        "X-Empty:\r\n"
+        "Authorization: skip\r\n"
+        "Proxy: skip\r\n"
+        "Content-Encoding: identity\r\n\r\n"
+        "3\r\n" + binary + "\r\n0\r\n\r\n");
+
+    assert(r.kind == CGI_REQUIRED);
+    assert(r.cgi.interpreterPath == "/usr/bin/python3");
+    assert(r.cgi.body == binary);
+
+    // Check absolute script path and working directory
+    const Result page =
+        run(router, server, "GET", "/docs/index.html");
+
+    assert(page.kind == FILE_READ_REQUIRED);
+
+    const std::string dir =
+        page.file.path.substr(0, page.file.path.rfind('/'));
+
+    assert(r.cgi.workingDirectory == dir);
+    assert(r.cgi.scriptPath == dir + "/app.py");
+
+    // Check all environment variables
+    const std::string expected[] = {
+        "REQUEST_METHOD=POST",
+        "SCRIPT_NAME=" + app,
+        "PATH_INFO=/extra",
+        "QUERY_STRING=q=a%20b",
+        "CONTENT_LENGTH=3",
+        "CONTENT_TYPE=text/plain; charset=UTF-8",
+        "SERVER_PROTOCOL=HTTP/1.1",
+        "GATEWAY_INTERFACE=CGI/1.1",
+        "SERVER_NAME=Example.COM",
+        "SERVER_PORT=8080",
+        "REMOTE_ADDR=192.0.2.1",
+        "HTTP_HOST=Example.COM:9999",
+        "HTTP_X_TEST=AbC",
+        "HTTP_CONTENT_ENCODING=identity"
+    };
+
+    const std::size_t count =
+        sizeof(expected) / sizeof(expected[0]);
+
+    assert(r.cgi.environment.size() == count);
+
+    assert(envSet(r) ==
+        std::set<std::string>(expected, expected + count));
+
+    // HTTP/1.0 without Host
+    r = runRaw(router, server,
+        "GET /cgi/docs/app.py HTTP/1.0\r\n\r\n");
+
+    assert(r.kind == CGI_REQUIRED);
+    assert(r.cgi.environment.size() == 10);
+    assert(envSet(r).count("SERVER_NAME=127.0.0.1"));
+    assert(envSet(r).count("SERVER_PROTOCOL=HTTP/1.0"));
+    assert(envSet(r).count("PATH_INFO="));
+    assert(envSet(r).count("QUERY_STRING="));
+    assert(envSet(r).count("CONTENT_LENGTH="));
+
+    // Directory POST without trailing slash
+    r = runRaw(router, server,
+        "POST /cgi/docs HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Content-Type:\r\n"
+        "Content-Length: 5\r\n\r\n"
+        "hello");
+
+    assert(r.kind == CGI_REQUIRED);
+    assert(r.cgi.body == "hello");
+    assert(envSet(r).count("SCRIPT_NAME=" + app));
+    assert(envSet(r).count("CONTENT_TYPE="));
+
+    // Directory GET with CGI index
+    r = run(router, server, "GET", "/cgi/docs/");
+
+    assert(r.kind == CGI_REQUIRED);
+    assert(envSet(r).count("SCRIPT_NAME=" + app));
+
+    // Directory POST with CGI index
+    r = run(router, server, "POST", "/cgi/docs/");
+
+    assert(r.kind == CGI_REQUIRED);
+    assert(envSet(r).count("SCRIPT_NAME=" + app));
+
+    // Root mapping and excluded duplicate headers
+    r = runRaw(router, server,
+        "GET /site/docs/app.py/?q=%00 HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "X-Skip: A\r\n"
+        "X-Skip: B\r\n"
+        "Connection: X-Skip\r\n\r\n");
+
+    assert(r.kind == CGI_REQUIRED);
+    assert(envSet(r).count("SCRIPT_NAME=/site/docs/app.py"));
+    assert(envSet(r).count("PATH_INFO=/"));
+    assert(envSet(r).count("QUERY_STRING=q=%00"));
+    assert(r.cgi.environment.size() == 11);
+
+    // Directory GET redirect
+    checkRedirect(
+        run(router, server, "GET", "/cgi/docs"),
+        server,
+        "301 Moved Permanently",
+        "http://localhost:8080/cgi/docs/");
+
+    // Missing index with autoindex enabled
+    assert(run(router, server, "GET", "/cgi/").kind
+        == AUTOINDEX_REQUIRED);
+
+    // Static file in CGI location
+    assert(run(router, server, "GET", "/cgi/docs/index.html").kind
+        == FILE_READ_REQUIRED);
+
+    // Directory POST without index
+    checkResponse(
+        run(router, server, "POST", "/cgi/"),
+        server, "403 Forbidden");
+
+    // Missing CGI script
+    checkResponse(
+        run(router, server, "POST", "/cgi/missing.py"),
+        server, "404 Not Found");
+
+    // POST to non-CGI file
+    std::string h = checkResponse(
+        run(router, server, "POST", "/cgi/docs/index.html"),
+        server, "405 Method Not Allowed");
+
+    assert(h.find("\r\nallow: GET\r\n") != std::string::npos);
+
+    // POST-only location with non-CGI index
+    h = checkResponse(
+        run(router, server, "POST", "/only/"),
+        server, "405 Method Not Allowed");
+
+    assert(h.find("\r\nallow: \r\n") != std::string::npos);
+
+    // Duplicate forwarded headers
+    checkResponse(
+        runRaw(router, server,
+            "GET /cgi/docs/app.py HTTP/1.1\r\n"
+            "Host: localhost\r\n"
+            "X-Test: A\r\n"
+            "x-test: A\r\n\r\n"),
+        server, "400 Bad Request");
+}
+
 int main()
 {
     ConfigParser parser;
@@ -282,6 +458,7 @@ int main()
     testErrors(router, server);
     testRedirects(router, server);
     testUploads(router, server);
+    testCgi(router, server);
 
     std::cout << "Router tests passed" << std::endl;
 

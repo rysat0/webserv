@@ -6,6 +6,7 @@
 #include "net/ConnectionInfo.hpp"
 #include "tasks/FileTaskRequests.hpp"
 #include "config/LocationConfig.hpp"
+#include "cgi/CgiTypes.hpp"
 
 #include <utility>
 #include <sstream>
@@ -21,7 +22,6 @@
 
 class ServerConfig;
 
-struct CgiRequest;
 
 // RouterとClientの両方で利用するのでクラス外
 enum RouteResult
@@ -36,17 +36,10 @@ enum RouteResult
 class Router
 {
     public:
-        RouteResult route(const HttpRequest& request,
-                        const ServerConfig& config,
-                        const ConnectionInfo& connection,
-                        HttpResponse& response,
-                        CgiRequest& cgi,
-                        FileReadRequest& file,
-                        FileWriteRequest& write,
-                        AutoindexRequest& autoindex);
+        RouteResult route(const HttpRequest& request, const ServerConfig& config, const ConnectionInfo& connection,
+                        HttpResponse& response,CgiRequest& cgi, FileReadRequest& file, FileWriteRequest& write, AutoindexRequest& autoindex);
 
-        int parseCgiOutput(const std::string& output,
-                        HttpResponse& response);
+        int parseCgiOutput(const std::string& output, HttpResponse& response);
 
     private:
         struct CgiTarget
@@ -93,6 +86,14 @@ class Router
         // CGI
         int findCgiScript(const std::string& urlPath, const LocationConfig& location, CgiTarget& target, bool& found) const;
         int prepareCgiRequest(const HttpRequest& request, const LocationConfig& location, const ConnectionInfo& connection, const CgiTarget& target, CgiRequest& cgi) const;
+        static std::string buildCgiHeaderName(const std::string& name);
+        static bool isExcludedCgiHeader(const std::string& name);
+        static void collectConnectionHeaders(const HttpRequest& request, std::set<std::string>& connectionHeaders);
+        static int appendCgiHttpHeaders(const HttpRequest& request, std::vector<std::string>& environment);
+        static int appendCgiContentType(const HttpRequest& request, std::vector<std::string>& environment);
+        static std::string buildCgiServerName(const HttpRequest& request, const ConnectionInfo& connection);
+        static void appendCgiBaseEnvironment(const HttpRequest& request, const ConnectionInfo& connection, const CgiTarget& target, std::vector<std::string>& environment);
+
 };
 
 #endif
