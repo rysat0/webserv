@@ -94,6 +94,18 @@ class Router
         static std::string buildCgiServerName(const HttpRequest& request, const ConnectionInfo& connection);
         static void appendCgiBaseEnvironment(const HttpRequest& request, const ConnectionInfo& connection, const CgiTarget& target, std::vector<std::string>& environment);
 
+
+        // CGI output
+        static int readCgiHeaderLine(const std::string& output, std::size_t& pos, std::string& line);
+        static int parseCgiHeaderLine(const std::string& line, std::string& name, std::string& value);
+        static int parseCgiStatus(const std::string& value, int& code, std::string& reason);
+        static bool isValidCgiContentType(const std::string& value);
+        static bool isValidUriScheme(const std::string& scheme);
+        static bool isUriUnreserved(unsigned char c);
+        static bool isUriSubDelimiter(unsigned char c);
+        static bool isValidPercentEncoding(const std::string& value, std::size_t pos);
+        static bool isValidUriComponent(const std::string& value, const std::string& extraAllowed);
+
 };
 
 #endif
