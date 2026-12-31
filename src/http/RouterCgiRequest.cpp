@@ -1,93 +1,81 @@
 #include "http/Router.hpp"
 
+namespace
+{
+    bool hasCgiExtension(const std::string& name, const std::string& extension)
+    {
+        if (name.size() < extension.size())
+            return false;
+        const std::size_t start = name.size() - extension.size();
+        return name.compare(start, extension.size(), extension) == 0;
+    }
+
+    // Return errno immediately so both checks use the same CGI-90 mapping.
+    int inspectCgiPath(const std::string& path, bool matchesExtension, struct stat& info)
+    {
+        if (stat(path.c_str(), &info) == -1)
+            return errno;
+        if (matchesExtension && S_ISREG(info.st_mode) && access(path.c_str(), R_OK) == -1)
+            return errno;
+        return 0;
+    }
+}
+
 int Router::findCgiScript(const std::string& urlPath, const LocationConfig& location, CgiTarget& target, bool& found) const
 {
-    // Initialize output
     found = false;
     target.scriptPath.clear();
     target.scriptName.clear();
     target.pathInfo.clear();
 
     const std::string& extension = location.getCgiExtension();
-
-    // CGI disabled
     if (extension.empty())
         return 0;
 
-    // Start searching
     std::size_t pos = 1;
-
     if (location.getPathMode() == LocationConfig::ALIAS)
         pos = location.getPath().size();
 
     while (pos < urlPath.size())
     {
-        // Find next path separator
         std::size_t end = urlPath.find('/', pos);
-
         if (end == std::string::npos)
             end = urlPath.size();
 
         const std::string scriptName = urlPath.substr(0, end);
-        const std::string scriptPath =
-            this->resolvePath(scriptName, location);
-
-        // Check file type
+        const std::string scriptPath = this->resolvePath(scriptName, location);
+        const bool matchesExtension = hasCgiExtension(scriptName, extension);
         struct stat info;
-
-        if (stat(scriptPath.c_str(), &info) == -1)
+        const int errorCode = inspectCgiPath(scriptPath, matchesExtension, info);
+        if (errorCode != 0)
         {
-            const int errorCode = errno;
-
+            // CGI-90 lists only EACCES as 403. HTTP-21 also includes EPERM.
             if (errorCode == EPERM)
                 return 500;
-
             return Router::fileErrorStatus(errorCode);
         }
 
-        // Continue searching directories
         if (S_ISDIR(info.st_mode))
         {
             pos = end + 1;
             continue;
         }
-
-        // Reject special files
-        if (S_ISREG(info.st_mode) == false)
+        if (!S_ISREG(info.st_mode))
             return 403;
-
-        // Check CGI extension
-        if (scriptName.size() < extension.size()
-            || scriptName.compare(
-                scriptName.size() - extension.size(),
-                extension.size(), extension) != 0)
+        if (!matchesExtension)
         {
             if (end < urlPath.size())
                 return 404;
-
             return 0;
         }
 
-        // Check read permission
-        if (access(scriptPath.c_str(), R_OK) == -1)
-        {
-            const int errorCode = errno;
-
-            if (errorCode == EPERM)
-                return 500;
-
-            return Router::fileErrorStatus(errorCode);
-        }
-
-        // Set CGI target
+        // The suffix belongs to the script and needs no filesystem checks.
         target.scriptPath = scriptPath;
         target.scriptName = scriptName;
         target.pathInfo = urlPath.substr(end);
-
         found = true;
         return 0;
     }
-
     return 0;
 }
 
@@ -102,20 +90,12 @@ std::string Router::buildCgiHeaderName(const std::string& name)
     while (i < name.size())
     {
         const char c = name[i];
-
-        // Lowercase
         if (c >= 'a' && c <= 'z')
             result += static_cast<char>(c - 'a' + 'A');
-
-        // Uppercase or digit
         else if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))
             result += c;
-
-        // Hyphen
         else if (c == '-')
             result += '_';
-
-        // Unsupported character
         else
             return "";
 
@@ -129,72 +109,40 @@ bool Router::isExcludedCgiHeader(const std::string& name)
 {
     const std::string lower = Router::toLowerAscii(name);
 
-    // Dedicated CGI variables
     if (lower == "content-type" || lower == "content-length")
         return true;
-
-    // Transfer encoding
-    if (lower == "transfer-encoding")
+    if (lower == "transfer-encoding" || lower == "trailer" || lower == "expect")
         return true;
-
-    // Connection management
-    if (lower == "connection" || lower == "keep-alive" || lower == "te" || lower == "upgrade" || lower == "proxy-connection")
+    if (lower == "connection" || lower == "keep-alive" || lower == "te")
         return true;
-
-    // Proxy
-    if (lower == "proxy")
+    if (lower == "upgrade" || lower == "proxy-connection" || lower == "proxy")
         return true;
-
-    // Authentication
-    if (lower == "authorization" || lower == "proxy-authorization")
-        return true;
-
-    // Trailer and Expect
-    if (lower == "trailer" || lower == "expect")
-        return true;
-
-    return false;
+    return lower == "authorization" || lower == "proxy-authorization";
 }
 
 void Router::collectConnectionHeaders(const HttpRequest& request, std::set<std::string>& connectionHeaders)
 {
     connectionHeaders.clear();
-
-    const std::vector<std::pair<std::string, std::string> >& headers =
-        request.getHeaders();
-
+    const std::vector<std::pair<std::string, std::string> >& headers = request.getHeaders();
     std::size_t i = 0;
-
     while (i < headers.size())
     {
-        if (headers[i].first == "connection")
-        {
-            std::istringstream stream(headers[i].second);
-            std::string token;
-
-            while (std::getline(stream, token, ','))
-            {
-                // Remove leading whitespace
-                const std::size_t first =
-                    token.find_first_not_of(" \t");
-
-                if (first == std::string::npos)
-                    continue;
-
-                // Remove trailing whitespace
-                const std::size_t last =
-                    token.find_last_not_of(" \t");
-
-                const std::string name =
-                    token.substr(first, last - first + 1);
-
-                // Store normalized header name
-                connectionHeaders.insert(
-                    Router::toLowerAscii(name));
-            }
-        }
-
+        const std::pair<std::string, std::string>& header = headers[i];
         ++i;
+        if (header.first != "connection")
+            continue;
+
+        std::istringstream stream(header.second);
+        std::string token;
+        while (std::getline(stream, token, ','))
+        {
+            const std::size_t first = token.find_first_not_of(" \t");
+            if (first == std::string::npos)
+                continue;
+            const std::size_t last = token.find_last_not_of(" \t");
+            const std::string name = token.substr(first, last - first + 1);
+            connectionHeaders.insert(Router::toLowerAscii(name));
+        }
     }
 }
 
@@ -234,52 +182,34 @@ int Router::appendCgiHttpHeaders(const HttpRequest& request, std::vector<std::st
         if (envName.empty())
             continue;
 
-        // Reject duplicate headers
-        if (seen.count(envName) != 0)
+        // Empty values still count when checking for duplicate fields.
+        if (!seen.insert(envName).second)
             return 400;
-
-        seen.insert(envName);
-
-        // Skip empty values
-        if (value.empty())
-            continue;
-
-        // Append environment variable
-        environment.push_back(envName + "=" + value);
+        if (!value.empty())
+            environment.push_back(envName + "=" + value);
     }
-
     return 0;
 }
 
 int Router::appendCgiContentType(const HttpRequest& request, std::vector<std::string>& environment)
 {
-    const std::vector<std::pair<std::string, std::string> >& headers =
-        request.getHeaders();
-
-    bool found = false;
-    std::string contentType;
-
+    const std::vector<std::pair<std::string, std::string> >& headers = request.getHeaders();
+    const std::string* contentType = NULL;
     std::size_t i = 0;
-
     while (i < headers.size())
     {
         if (headers[i].first == "content-type")
         {
-            // Reject duplicate Content-Type
-            if (found)
+            if (contentType != NULL)
                 return 400;
-
-            found = true;
-            contentType = headers[i].second;
+            contentType = &headers[i].second;
         }
-
         ++i;
     }
 
-    // Append only when Content-Type exists
-    if (found)
-        environment.push_back("CONTENT_TYPE=" + contentType);
-
+    // CGI-80 distinguishes a missing field from an explicitly empty value.
+    if (contentType != NULL)
+        environment.push_back("CONTENT_TYPE=" + *contentType);
     return 0;
 }
 
@@ -300,57 +230,31 @@ std::string Router::buildCgiServerName(const HttpRequest& request, const Connect
     return host;
 }
 
-void Router::appendCgiBaseEnvironment(const HttpRequest& request, const ConnectionInfo& connection, const CgiTarget& target,  std::vector<std::string>& environment)
+void Router::appendCgiBaseEnvironment(const HttpRequest& request, const ConnectionInfo& connection, const CgiTarget& target, std::vector<std::string>& environment)
 {
-    // Request information
-    environment.push_back(
-        "REQUEST_METHOD=" + request.getMethod());
-
-    environment.push_back(
-        "SCRIPT_NAME=" + target.scriptName);
-
-    environment.push_back(
-        "PATH_INFO=" + target.pathInfo);
-
-    environment.push_back(
-        "QUERY_STRING=" + request.getQueryString());
-
-    // Content length
+    // CGI-31 requires an empty string for a zero-byte decoded body.
     std::ostringstream length;
     length.imbue(std::locale::classic());
-
-    if (request.getBody().empty() == false)
+    if (!request.getBody().empty())
         length << request.getBody().size();
-
-    environment.push_back(
-        "CONTENT_LENGTH=" + length.str());
-
-    // Protocol information
-    environment.push_back(
-        "SERVER_PROTOCOL=" + request.getVersion());
-
-    environment.push_back(
-        "GATEWAY_INTERFACE=CGI/1.1");
-
-    // Server information
-    environment.push_back(
-        "SERVER_NAME=" + Router::buildCgiServerName(
-            request, connection));
 
     std::ostringstream port;
     port.imbue(std::locale::classic());
     port << connection.serverPort;
 
-    environment.push_back(
-        "SERVER_PORT=" + port.str());
-
-    // Client information
-    environment.push_back(
-        "REMOTE_ADDR=" + connection.remoteAddr);
+    environment.push_back("REQUEST_METHOD=" + request.getMethod());
+    environment.push_back("SCRIPT_NAME=" + target.scriptName);
+    environment.push_back("PATH_INFO=" + target.pathInfo);
+    environment.push_back("QUERY_STRING=" + request.getQueryString());
+    environment.push_back("CONTENT_LENGTH=" + length.str());
+    environment.push_back("SERVER_PROTOCOL=" + request.getVersion());
+    environment.push_back("GATEWAY_INTERFACE=CGI/1.1");
+    environment.push_back("SERVER_NAME=" + Router::buildCgiServerName(request, connection));
+    environment.push_back("SERVER_PORT=" + port.str());
+    environment.push_back("REMOTE_ADDR=" + connection.remoteAddr);
 }
 
-int Router::prepareCgiRequest(const HttpRequest& request, const LocationConfig& location,
-    const ConnectionInfo& connection, const CgiTarget& target, CgiRequest& cgi) const
+int Router::prepareCgiRequest(const HttpRequest& request, const LocationConfig& location, const ConnectionInfo& connection, const CgiTarget& target, CgiRequest& cgi) const
 {
     // Find working directory
     const std::size_t slash = target.scriptPath.rfind('/');

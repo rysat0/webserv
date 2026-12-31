@@ -2,6 +2,18 @@
 
 namespace
 {
+    void toLowerAscii(std::string& text)
+    {
+        std::size_t i = 0;
+
+        while (i < text.size())
+        {
+            if (text[i] >= 'A' && text[i] <= 'Z')
+                text[i] = static_cast<char>(text[i] - 'A' + 'a');
+            ++i;
+        }
+    }
+
     bool isTargetChar(char byte)
     {
         static const std::string allowed =
@@ -129,9 +141,7 @@ namespace
 
 		while (pos < text.size() && tokenChars.find(text[pos]) != std::string::npos)
 			++pos;
-		if(pos != start)
-			return (true);
-		return (false);
+		return pos != start;
 	}
 
 	// 呼び出し時点でposは値の先頭を指してる
@@ -200,21 +210,14 @@ const std::vector<std::pair<std::string, std::string> >&HttpRequest::getHeaders(
 std::string HttpRequest::getHeader(const std::string& key) const
 {
     std::string name = key;
-	std::size_t i = 0;
-
-    while (i < name.size())
-    {
-        if (name[i] >= 'A' && name[i] <= 'Z')
-            name[i] = static_cast<char>(name[i] - 'A' + 'a');
-			++i;
-    }
-	i = 0;
+    toLowerAscii(name);
+    std::size_t i = 0;
 
     while (i < this->headers_.size())
     {
         if (this->headers_[i].first == name)
             return this->headers_[i].second;
-			++i;
+		++i;
     }
 
     return std::string();
@@ -334,9 +337,7 @@ bool HttpRequest::consumeLineByte(char byte)
 			}
 		}
 	}
-
-	this->line_ = this->line_ + byte;
-
+	this->line_ += byte;
     return false;
 }
 
@@ -356,7 +357,7 @@ void HttpRequest::appendData(const char* data, std::size_t len)
     {
 		if (this->phase_ == FIXED_BODY || this->phase_ == CHUNK_DATA)
 		{
-			i = i + this->consumeBody(data + i, len - i);
+			i += this->consumeBody(data + i, len - i);
 			continue;
 		}
 
@@ -416,11 +417,15 @@ void HttpRequest::parseRequestLine()
     const std::string target = line.substr(targetStart, secondSpace - targetStart);
     const std::string version = line.substr(secondSpace + 1);
 
-	// find_first_not_of can search existance of designated chars
-    if (method.find_first_not_of(
-            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$%&'*+-.^_`|~") != std::string::npos
-        || version.size() != 8 || version.compare(0, 5, "HTTP/") != 0
-        || version[5] < '0' || version[5] > '9' || version[6] != '.' || version[7] < '0' || version[7] > '9')
+	// Validate method token
+    std::size_t pos = 0;
+    const bool validMethod = readToken(method, pos) && pos == method.size();
+
+    // Validate HTTP version format
+    const bool validVersion = version.size() == 8 && version.compare(0, 5, "HTTP/") == 0
+        && version[5] >= '0' && version[5] <= '9' && version[6] == '.' && version[7] >= '0' && version[7] <= '9';
+
+    if (!validMethod || !validVersion)
     {
         this->fail(400);
         return;
@@ -517,26 +522,20 @@ bool HttpRequest::parseRequestTarget(const std::string& target, std::string& pat
 
 bool HttpRequest::parseHeaderFields(const std::string& line, std::string& name, std::string& value)
 {
-    static const std::string tokenChars =
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$%&'*+-.^_`|~";
-	std::size_t i = 0;
-    const std::size_t colon = line.find(':');
-    if (colon == std::string::npos || colon == 0)
+    // Read header name
+    std::size_t colon = 0;
+
+    if (!readToken(line, colon))
+        return false;
+
+    // Require a colon immediately after the header name
+    if (colon == line.size() || line[colon] != ':')
         return false;
 
     std::string parsedName = line.substr(0, colon);
-    if (parsedName.find_first_not_of(tokenChars) != std::string::npos)
-        return false;
+    toLowerAscii(parsedName);
 
-	// 'A' -> 'a'
-    while (i < parsedName.size())
-    {
-        if (parsedName[i] >= 'A' && parsedName[i] <= 'Z')
-            parsedName[i] = static_cast<char>(parsedName[i] - 'A' + 'a');
-		++i;
-    }
-
-	i = 0;
+    std::size_t i = 0;
     std::string parsedValue = line.substr(colon + 1);
     while (i < parsedValue.size())
     {
@@ -580,7 +579,7 @@ void HttpRequest::parseHeaderLine()
 
 void HttpRequest::finishHeaders()
 {
-	// pointer indicates corresponding heaader parts are exsisting/where are they
+	// Track headers that must appear at most once
     const std::string* host = NULL;
     const std::string* contentLength = NULL;
     const std::string* contentType = NULL;
@@ -593,9 +592,9 @@ void HttpRequest::finishHeaders()
     {
         const std::string& name = this->headers_[i].first;
         const std::string& value = this->headers_[i].second;
+        ++i;
 
         const std::string** field = NULL;
-		++i;
 
         if (name == "host")
             field = &host;
@@ -803,14 +802,7 @@ int HttpRequest::checkTransferEncoding(const std::string& value)
             return 400;
 
         std::string coding = value.substr(start, pos - start);
-		std::size_t i = 0;
-
-        while (i < coding.size())
-        {
-            if (coding[i] >= 'A' && coding[i] <= 'Z')
-                coding[i] = static_cast<char>(coding[i] - 'A' + 'a');
-			++i;
-        }
+        toLowerAscii(coding);
 
         if (coding == "chunked")
             sawChunked = true;
@@ -887,7 +879,7 @@ std::size_t HttpRequest::consumeBody(const char* data, std::size_t len)
         count = this->remainingBodyBytes_;
 
     this->body_.append(data, count);
-    this->remainingBodyBytes_ = this->remainingBodyBytes_ - count;
+    this->remainingBodyBytes_ -= count;
 
     if (this->remainingBodyBytes_ == 0)
 	{
@@ -908,8 +900,7 @@ const std::string& HttpRequest::getBody() const
     return this->body_;
 }
 
-// confirm chunk extension(;name=value)
-// value is optional
+// Validate chunk extensions with optional parameter values
 bool HttpRequest::isValidChunkExtensions(const std::string& line, std::size_t start)
 {
     std::size_t pos = start;
@@ -945,8 +936,7 @@ void HttpRequest::parseChunkSizeLine()
     std::size_t size = 0;
     std::size_t pos = 0;
 
-	// base16->base10
-	// Line 1 example "1A3;foo=bar\r\n"
+	// Parse the hexadecimal chunk size and detect overflow
     while (pos < this->line_.size())
     {
         const int value = hexValue(this->line_[pos]);
@@ -985,7 +975,7 @@ void HttpRequest::parseChunkSizeLine()
         this->phase_ = CHUNK_DATA;
 }
 
-// confirm \r\n
+// Validate the CRLF following chunk data
 void HttpRequest::consumeChunkCrlfByte(char byte)
 {
     if (this->chunkCrlfBytes_ == 0)
@@ -1009,7 +999,7 @@ void HttpRequest::consumeChunkCrlfByte(char byte)
     this->phase_ = CHUNK_SIZE;
 }
 
-// if it detect "0", then wait to come empty line
+// Validate and discard trailers until the final empty line
 void HttpRequest::parseTrailerLine()
 {
     if (this->line_.empty())

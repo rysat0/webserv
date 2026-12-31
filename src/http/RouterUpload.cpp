@@ -1,57 +1,85 @@
 #include "http/Router.hpp"
 
+namespace
+{
+    // The limit includes every CRLF, including the final empty line.
+    bool readPartLine(const std::string& body, std::size_t start, std::size_t& pos, std::string& line)
+    {
+        const std::size_t maxHeaderBytes = 8 * 1024;
+        const std::size_t lineStart = pos;
+
+        while (pos < body.size() && pos - start < maxHeaderBytes)
+        {
+            if (body[pos] == '\n')
+                return false;
+            if (body[pos] == '\r')
+            {
+                if (pos - start > maxHeaderBytes - 2 || body.compare(pos, 2, "\r\n") != 0)
+                    return false;
+                line.assign(body, lineStart, pos - lineStart);
+                pos += 2;
+                return true;
+            }
+            ++pos;
+        }
+        return false;
+    }
+
+    bool readPartValue(const std::string& line, std::size_t start, std::string& value)
+    {
+        const std::size_t first = line.find_first_not_of(" \t", start);
+        if (first == std::string::npos)
+        {
+            value.clear();
+            return true;
+        }
+
+        const std::size_t last = line.find_last_not_of(" \t");
+        std::size_t i = first;
+        while (i <= last)
+        {
+            const unsigned char c = static_cast<unsigned char>(line[i]);
+            if ((c < 0x20 && c != '\t') || c == 0x7f)
+                return false;
+            ++i;
+        }
+        value.assign(line, first, last - first + 1);
+        return true;
+    }
+}
+
 int Router::extractUploadFilename(const std::string& rawFilename, std::string& filename)
 {
-    const std::size_t pos = rawFilename.find_last_of("/\\");
+    // Keep only the final component. Percent escapes are literal filename bytes.
+    const std::size_t separator = rawFilename.find_last_of("/\\");
+    std::size_t start = 0;
+    if (separator != std::string::npos)
+        start = separator + 1;
 
-    std::string name;
-
-    if (pos == std::string::npos)
-        name = rawFilename;
-    else
-        name = rawFilename.substr(pos + 1);
-
+    std::string name = rawFilename.substr(start);
     if (name.empty() || name == "." || name == "..")
         return 400;
 
     std::size_t i = 0;
-
     while (i < name.size())
     {
-        const unsigned char c =
-            static_cast<unsigned char>(name[i]);
-
-        if (c < 32 || c == 127)
+        const unsigned char c = static_cast<unsigned char>(name[i]);
+        if (c < 0x20 || c == 0x7f)
             return 400;
-
         ++i;
     }
 
-    filename = name;
-
+    filename.swap(name);
     return 0;
 }
 
 bool Router::isValidBoundary(const std::string& boundary)
 {
-    if (boundary.empty() || boundary.size() > 70)
+    static const std::string allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'()+_,-./:=? ";
+
+    if (boundary.empty() || boundary.size() > 70 || boundary[boundary.size() - 1] == ' ')
         return false;
-
-    if (boundary[boundary.size() - 1] == ' ')
-        return false;
-
-    const std::string allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'()+_,-./:=? ";
-
-    std::size_t i = 0;
-
-    while (i < boundary.size())
-    {
-        if (allowed.find(boundary[i]) == std::string::npos)
-            return false;
-        ++i;
-    }
-
-    return true;
+    return boundary.find_first_not_of(allowed) == std::string::npos;
 }
 
 std::string Router::toLowerAscii(const std::string& value)
@@ -90,7 +118,7 @@ bool Router::readUploadToken(const std::string& text, std::size_t& pos, std::str
     if (pos == start)
         return false;
 
-    token = text.substr(start, pos - start);
+    token.assign(text, start, pos - start);
 
     return true;
 }
@@ -116,7 +144,7 @@ bool Router::readParameterValue(const std::string& text, std::size_t& pos, std::
         // Closing quote
         if (c == '"')
         {
-            value = result;
+            value.swap(result);
             pos = i;
             return true;
         }
@@ -130,6 +158,7 @@ bool Router::readParameterValue(const std::string& text, std::size_t& pos, std::
             c = static_cast<unsigned char>(text[i]);
             ++i;
 
+            // Preserve Windows path separators until basename extraction.
             if (isFilename && c != '"' && c != '\\')
                 result += '\\';
         }
@@ -151,35 +180,28 @@ bool Router::parseParameter(const std::string& text, std::size_t& pos, std::stri
     std::string paramName;
     std::string paramValue;
 
-    // Skip leading whitespace
     Router::skipWhitespace(text, i);
 
-    // Read parameter name
     if (Router::readUploadToken(text, i, paramName) == false)
         return false;
 
     paramName = Router::toLowerAscii(paramName);
 
-    // Check '='
     if (i >= text.size() || text[i] != '=')
         return false;
     ++i;
 
-    // Read parameter value
     const bool isFilename = (paramName == "filename");
-
     if (Router::readParameterValue(text, i, paramValue, isFilename) == false)
         return false;
 
-    // Skip trailing whitespace
     Router::skipWhitespace(text, i);
 
-    // Check parameter delimiter
     if (i < text.size() && text[i] != ';')
         return false;
 
-    name = paramName;
-    value = paramValue;
+    name.swap(paramName);
+    value.swap(paramValue);
     pos = i;
 
     return true;
@@ -188,25 +210,21 @@ bool Router::parseParameter(const std::string& text, std::size_t& pos, std::stri
 int Router::extractBoundary(const std::string& contentType, std::string& boundary)
 {
     std::size_t pos = 0;
-
     Router::skipWhitespace(contentType, pos);
 
     // Extract media type
     const std::size_t start = pos;
 
-    while (pos < contentType.size() && contentType[pos] != ';' && contentType[pos] != ' ' && contentType[pos] != '\t')
+    while (pos < contentType.size() && contentType[pos] != ';'
+           && contentType[pos] != ' ' && contentType[pos] != '\t')
         ++pos;
 
-    const std::string mediaType = Router::toLowerAscii(
-        contentType.substr(start, pos - start));
+    const std::string mediaType = Router::toLowerAscii(contentType.substr(start, pos - start));
 
     if (mediaType != "multipart/form-data")
         return 415;
-        // 415 Unsupported Media Type
 
     Router::skipWhitespace(contentType, pos);
-
-    // Parse parameters
     bool found = false;
     std::string result;
 
@@ -230,35 +248,25 @@ int Router::extractBoundary(const std::string& contentType, std::string& boundar
         if (Router::parseParameter(contentType, pos, name, value) == false)
             return 400;
 
-        if (name == "boundary")
-        {
-            if (found == true)
-                return 400;
+        if (name != "boundary")
+            continue;
+        if (found || !Router::isValidBoundary(value))
+            return 400;
 
-            if (Router::isValidBoundary(value) == false)
-                return 400;
-
-            result = value;
-            found = true;
-        }
+        result.swap(value);
+        found = true;
     }
 
-    // Missing boundary
-    if (found == false)
+    if (!found)
         return 400;
-
-    boundary = result;
-
+    boundary.swap(result);
     return 0;
 }
 
 int Router::parseContentDisposition(const std::string& text, std::string& fieldName, std::string& filename)
 {
     std::size_t pos = 0;
-
     Router::skipWhitespace(text, pos);
-
-    // Read disposition type
     std::string disposition;
 
     if (Router::readUploadToken(text, pos, disposition) == false)
@@ -268,11 +276,8 @@ int Router::parseContentDisposition(const std::string& text, std::string& fieldN
         return 400;
 
     Router::skipWhitespace(text, pos);
-
-    // Parse parameters
     bool nameFound = false;
     bool filenameFound = false;
-
     std::string parsedName;
     std::string parsedFilename;
 
@@ -290,142 +295,73 @@ int Router::parseContentDisposition(const std::string& text, std::string& fieldN
 
         if (name == "name")
         {
-            if (nameFound == true)
+            if (nameFound)
                 return 400;
 
-            parsedName = value;
+            parsedName.swap(value);
             nameFound = true;
         }
         else if (name == "filename")
         {
-            if (filenameFound == true)
+            if (filenameFound)
                 return 400;
 
-            parsedFilename = value;
+            parsedFilename.swap(value);
             filenameFound = true;
         }
     }
 
-    if (nameFound == false)
+    if (!nameFound)
         return 400;
 
-    fieldName = parsedName;
-    filename = parsedFilename;
+    fieldName.swap(parsedName);
+    filename.swap(parsedFilename);
 
     return 0;
 }
 
 int Router::parsePartHeaders(const std::string& body, std::size_t& pos, std::string& fieldName, std::string& filename)
 {
-    const std::size_t maxHeaderSize = 8192;
-    const std::size_t start = pos;
-    std::size_t i = pos;
-
+    std::size_t cursor = pos;
     bool dispositionFound = false;
     std::string parsedName;
     std::string parsedFilename;
+    std::string line;
 
-    while (i < body.size())
+    while (readPartLine(body, pos, cursor, line))
     {
-        const std::size_t lineStart = i;
-
-        // Find CRLF
-        while (i < body.size() && body[i] != '\r')
+        if (line.empty())
         {
-            if (body[i] == '\n' || i - start >= maxHeaderSize)
+            if (!dispositionFound)
                 return 400;
-            ++i;
-        }
-
-        if (body.size() - i < 2 || body[i + 1] != '\n')
-            return 400;
-
-        const std::size_t lineEnd = i;
-        i += 2;
-
-        // Check total header size
-        if (i - start > maxHeaderSize)
-            return 400;
-
-        // End of part headers
-        if (lineStart == lineEnd)
-        {
-            if (dispositionFound == false)
-                return 400;
-
-            fieldName = parsedName;
-            filename = parsedFilename;
-            pos = i;
-
+            fieldName.swap(parsedName);
+            filename.swap(parsedFilename);
+            pos = cursor;
             return 0;
         }
 
-        const std::string line =
-            body.substr(lineStart, lineEnd - lineStart);
-
-        std::size_t p = 0;
+        std::size_t colon = 0;
         std::string name;
-
-        // Parse header name
-        if (Router::readUploadToken(line, p, name) == false)
+        if (!Router::readUploadToken(line, colon, name) || colon == line.size() || line[colon] != ':')
             return 400;
 
-        if (p >= line.size() || line[p] != ':')
+        std::string value;
+        if (!readPartValue(line, colon + 1, value))
             return 400;
-        ++p;
 
         name = Router::toLowerAscii(name);
-
-        // Parse header value
-        Router::skipWhitespace(line, p);
-
-        std::size_t end = line.size();
-
-        while (end > p
-            && (line[end - 1] == ' ' || line[end - 1] == '\t'))
-        {
-            --end;
-        }
-
-        const std::string value = line.substr(p, end - p);
-
-        // Validate header value
-        std::size_t j = 0;
-
-        while (j < value.size())
-        {
-            const unsigned char c =
-                static_cast<unsigned char>(value[j]);
-
-            if ((c < 32 && c != '\t') || c == 127)
-                return 400;
-            ++j;
-        }
-
-        // Content-Disposition
         if (name == "content-disposition")
         {
-            if (dispositionFound == true)
+            if (dispositionFound)
                 return 400;
-
-            const int status = Router::parseContentDisposition(
-                value, parsedName, parsedFilename);
-
+            const int status = Router::parseContentDisposition(value, parsedName, parsedFilename);
             if (status != 0)
                 return status;
-
             dispositionFound = true;
         }
-        // Content-Transfer-Encoding
-        else if (name == "content-transfer-encoding")
-        {
-            if (value.empty() == false
-                && Router::toLowerAscii(value) != "binary")
-                return 415;
-        }
+        else if (name == "content-transfer-encoding" && !value.empty() && Router::toLowerAscii(value) != "binary")
+            return 415;
     }
-
-    // Missing terminating empty line
     return 400;
 }
 
@@ -433,64 +369,46 @@ bool Router::findMultipartBoundary(const std::string& body, const std::string& b
 {
     const std::string marker = "--" + boundary;
     const std::string delimiter = "\r\n" + marker;
-
     std::size_t searchPos = pos;
-    bool first = (pos == 0);
 
     while (searchPos < body.size())
     {
         std::size_t candidate;
-        std::size_t i;
+        std::size_t end;
 
-        // First boundary at the beginning of the body
-        if (first && body.compare(0, marker.size(), marker) == 0)
+        // Only the first delimiter can start without a preceding CRLF.
+        if (searchPos == 0 && body.compare(0, marker.size(), marker) == 0)
         {
             candidate = 0;
-            i = marker.size();
+            end = marker.size();
         }
         else
         {
             candidate = body.find(delimiter, searchPos);
-
             if (candidate == std::string::npos)
                 return false;
-
-            i = candidate + delimiter.size();
+            end = candidate + delimiter.size();
         }
 
-        first = false;
+        const bool closing = body.compare(end, 2, "--") == 0;
+        if (closing)
+            end += 2;
+        Router::skipWhitespace(body, end);
 
-        // Check closing boundary
-        bool finalBoundary = false;
-
-        if (body.compare(i, 2, "--") == 0)
+        if (body.compare(end, 2, "\r\n") == 0)
+            end += 2;
+        else if (!closing || end != body.size())
         {
-            finalBoundary = true;
-            i += 2;
-        }
-
-        // Skip optional SP and HTAB
-        Router::skipWhitespace(body, i);
-
-        // Check boundary line ending
-        if (body.compare(i, 2, "\r\n") == 0)
-        {
-            i += 2;
-        }
-        else if (finalBoundary == false || i != body.size())
-        {
+            // A matching prefix with an invalid suffix is part of the payload.
             searchPos = candidate + 1;
             continue;
         }
 
-        // Commit result
         contentEnd = candidate;
-        isFinal = finalBoundary;
-        pos = i;
-
+        isFinal = closing;
+        pos = end;
         return true;
     }
-
     return false;
 }
 
@@ -501,8 +419,7 @@ int Router::parseMultipart(const std::string& body, const std::string& boundary,
     bool isFinal = false;
 
     // Find first boundary
-    if (Router::findMultipartBoundary(
-            body, boundary, pos, contentEnd, isFinal) == false)
+    if (!Router::findMultipartBoundary(body, boundary, pos, contentEnd, isFinal))
         return 400;
 
     if (isFinal)
@@ -513,51 +430,43 @@ int Router::parseMultipart(const std::string& body, const std::string& boundary,
     std::size_t fileStart = 0;
     std::size_t fileSize = 0;
 
-    while (isFinal == false)
+    while (!isFinal)
     {
         std::string fieldName;
         std::string rawFilename;
 
-        // Parse part headers
-        int status = Router::parsePartHeaders(
-            body, pos, fieldName, rawFilename);
+        int status = Router::parsePartHeaders(body, pos, fieldName, rawFilename);
 
         if (status != 0)
             return status;
 
-        // Remember content start
         const std::size_t contentStart = pos;
 
-        // Find next boundary
-        if (Router::findMultipartBoundary(
-                body, boundary, pos, contentEnd, isFinal) == false)
+        if (!Router::findMultipartBoundary(body, boundary, pos, contentEnd, isFinal))
             return 400;
 
-        // Process file part
-        if (rawFilename.empty() == false)
-        {
-            if (fileFound)
-                return 400;
+        // Ignore ordinary fields and unselected files, but validate every part.
+        if (rawFilename.empty())
+            continue;
+        if (fileFound)
+            return 400;
 
-            status = Router::extractUploadFilename(
-                rawFilename, savedFilename);
+        status = Router::extractUploadFilename(rawFilename, savedFilename);
+        if (status != 0)
+            return status;
 
-            if (status != 0)
-                return status;
-
-            fileStart = contentStart;
-            fileSize = contentEnd - contentStart;
-            fileFound = true;
-        }
+        fileStart = contentStart;
+        fileSize = contentEnd - contentStart;
+        fileFound = true;
     }
 
     // Exactly one file is required
-    if (fileFound == false)
+    if (!fileFound)
         return 400;
 
     // Extract file after validating all parts
-    filename = savedFilename;
     fileBody.assign(body, fileStart, fileSize);
+    filename.swap(savedFilename);
 
     return 0;
 }
@@ -578,13 +487,8 @@ int Router::prepareUpload(const HttpRequest& request, const LocationConfig& loca
         ++i;
     }
 
-    // Extract boundary
-    const std::string contentType =
-        request.getHeader("Content-Type");
-
     std::string boundary;
-
-    int status = Router::extractBoundary(contentType, boundary);
+    int status = Router::extractBoundary(request.getHeader("Content-Type"), boundary);
 
     if (status != 0)
         return status;
@@ -610,102 +514,76 @@ int Router::prepareUpload(const HttpRequest& request, const LocationConfig& loca
 
     path += filename;
 
-    // Prepare file write request
-    write.path = path;
-    write.filename = filename;
+    // Publish the write request only after the entire multipart body is valid.
+    write.path.swap(path);
+    write.filename.swap(filename);
     write.body.swap(fileBody);
 
     return 0;
 }
 
-RouteResult Router::handlePost(const HttpRequest& request, const LocationConfig& location,
-    const ConnectionInfo& connection, HttpResponse& response, CgiRequest& cgi, FileWriteRequest& write) const
+RouteResult Router::handlePost(const HttpRequest& request, const LocationConfig& location, const ConnectionInfo& connection, HttpResponse& response, CgiRequest& cgi, FileWriteRequest& write) const
 {
-    // Upload
-    if (location.getUploadPath().empty() == false)
+    if (!location.getUploadPath().empty())
     {
-        const int uploadStatus = Router::prepareUpload(request, location, write);
+        const int status = Router::prepareUpload(request, location, write);
+        if (status == 0)
+            return FILE_WRITE_REQUIRED;
 
-        if (uploadStatus != 0)
-        {
-            response = HttpResponse::makeError(uploadStatus);
-            return RESPONSE_READY;
-        }
-
-        return FILE_WRITE_REQUIRED;
-    }
-
-    // Find CGI script
-    const std::string& urlPath = request.getPath();
-
-    CgiTarget target;
-    bool cgiFound = false;
-
-    int status = this->findCgiScript(urlPath, location, target, cgiFound);
-
-    // Check non-CGI target
-    if (status == 0 && cgiFound == false)
-    {
-        const std::string path = this->resolvePath(urlPath, location);
-
-        bool isDirectory = false;
-
-        status = Router::checkStaticTarget(path, isDirectory);
-
-        // Directory handling
-        if (status == 0 && isDirectory)
-        {
-            std::string indexPath;
-            bool indexFound = false;
-
-            status = Router::findIndexFile(path, location, indexPath, indexFound);
-
-            // Missing index
-            if (status == 0 && indexFound == false)
-                status = 403;
-
-            // Check whether index is CGI
-            if (status == 0)
-            {
-                std::string indexUrl = urlPath;
-
-                if (indexUrl[indexUrl.size() - 1] != '/')
-                    indexUrl += '/';
-
-                indexUrl += location.getIndex();
-
-                status = this->findCgiScript(indexUrl, location, target, cgiFound);
-            }
-        }
-    }
-
-    // Non-CGI target
-    if (status == 0 && cgiFound == false)
-    {
-        response = HttpResponse::makeError(405);
-
-        std::string allow;
-
-        if (this->isMethodAllowed("GET", location))
-            allow = "GET";
-
-        response.setHeader("Allow", allow);
-
+        response = HttpResponse::makeError(status);
         return RESPONSE_READY;
     }
 
-    // Prepare CGI request
-    if (status == 0)
+    const std::string& urlPath = request.getPath();
+    CgiTarget target;
+    bool cgiFound = false;
+    int status = this->findCgiScript(urlPath, location, target, cgiFound);
+
+    std::string path;
+    bool isDirectory = false;
+    if (status == 0 && !cgiFound)
     {
-        status = this->prepareCgiRequest(request, location, connection, target, cgi);
+        path = this->resolvePath(urlPath, location);
+        status = Router::checkStaticTarget(path, isDirectory);
     }
 
-    // Error response
+    // Directory POST checks the index without redirecting or listing the directory.
+    if (status == 0 && isDirectory)
+    {
+        std::string indexPath;
+        bool indexFound = false;
+        status = Router::findIndexFile(path, location, indexPath, indexFound);
+        if (status == 0 && !indexFound)
+            status = 403;
+
+        if (status == 0)
+        {
+            std::string indexUrl = urlPath;
+            if (indexUrl[indexUrl.size() - 1] != '/')
+                indexUrl += '/';
+            indexUrl += location.getIndex();
+            status = this->findCgiScript(indexUrl, location, target, cgiFound);
+        }
+    }
+
+    if (status == 0 && !cgiFound)
+    {
+        // A non-CGI target cannot accept POST, even when the location allows it.
+        std::string allow;
+        if (this->isMethodAllowed("GET", location))
+            allow = "GET";
+        response = HttpResponse::makeError(405);
+        response.setHeader("Allow", allow);
+        return RESPONSE_READY;
+    }
+
+    if (status == 0)
+        status = this->prepareCgiRequest(request, location, connection, target, cgi);
+
     if (status != 0)
     {
         response = HttpResponse::makeError(status);
         return RESPONSE_READY;
     }
-
     return CGI_REQUIRED;
 }

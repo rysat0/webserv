@@ -41,9 +41,6 @@ void ConfigParser::tokenize(const std::string& text)
     const std::string separators = " \t\r\n;{}#\"'\\$";
     std::size_t i = 0;
 
-    this->tokens_.clear();
-    this->pos_ = 0;
-
     while (i < text.size())
     {
         const char byte = text[i];
@@ -81,9 +78,7 @@ void ConfigParser::tokenize(const std::string& text)
 
 bool ConfigParser::atEnd() const
 {
-	if(this->pos_ >= this->tokens_.size())
-		return(true);
-    return (false);
+    return this->pos_ >= this->tokens_.size();
 }
 
 const std::string& ConfigParser::peek() const
@@ -143,6 +138,7 @@ ServerConfig ConfigParser::parseServer()
 
     ServerConfig server;
     std::set<std::string> seen;
+    std::set<std::string> locationPaths;
 
     while (!this->atEnd() && this->peek() != "}")
     {
@@ -150,19 +146,14 @@ ServerConfig ConfigParser::parseServer()
         {
             const LocationConfig location = this->parseLocation();
 
-            for (std::size_t i = 0; i < server.locations_.size(); ++i)
-            {
-                if (server.locations_[i].getPath() == location.getPath())
-                    throw std::runtime_error(
-                        "Duplicate location: " + location.getPath());
-            }
-
+            // Reject duplicate location paths
+            if (!locationPaths.insert(location.getPath()).second)
+                throw std::runtime_error("Duplicate location: " + location.getPath());
             server.locations_.push_back(location);
         }
         else
             this->parseServerDirective(server, seen);
     }
-
     this->expect("}");
     this->finishServer(server, seen);
     return server;
@@ -288,7 +279,7 @@ void ConfigParser::parseListen(const std::string& text, std::string& host, int& 
     {
         std::size_t end = ipv4.find('.', start);
 
-        // max figure in first digit shoule be 0-2
+        // Require exactly four IPv4 octets
         if ((i < 3 && end == std::string::npos) || (i == 3 && end != std::string::npos))
             throw std::runtime_error("Invalid IPv4 address: " + ipv4);
 
@@ -386,8 +377,7 @@ void ConfigParser::parseLocationDirective(LocationConfig& location, std::set<std
     }
     else if (name == "cgi_extension")
     {
-        // validate what program should be executed to, what extantion does that file have, for CGI
-        //order:  cgi_extention on;/off;  filename  path
+        // Accept "off" or a CGI extension and interpreter path
         this->requireArgumentCount(args, 1, 2, context);
 
         if (args.size() == 1)
@@ -400,7 +390,7 @@ void ConfigParser::parseLocationDirective(LocationConfig& location, std::set<std
             const std::string allowed =
                 "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 
-            // filename validate, absolute path check
+            // Validate the extension and absolute interpreter path
             if (args[0].size() < 2 || args[0][0] != '.' || args[0].find_first_not_of(allowed, 1) != std::string::npos || args[1].empty() || args[1][0] != '/')
                 throw std::runtime_error("Invalid CGI setting: " + context);
 
@@ -410,8 +400,7 @@ void ConfigParser::parseLocationDirective(LocationConfig& location, std::set<std
     }
     else if (name == "return")
     {
-        // redirect check
-        // order:  return  error code  URL or PATH
+        // Require a redirect status code and an absolute HTTP(S) URL
         this->requireArgumentCount(args, 2, 2, context);
 
         if (args[0].size() != 3)
@@ -480,9 +469,22 @@ void ConfigParser::validateRedirectUrl(const std::string& url) const
     // in this example, authority/hostport is user@example.com:8080
     std::string hostPort = authority;
 
+    // Reject brackets outside the authority
+    if (hostEnd != std::string::npos
+        && url.find_first_of("[]", hostEnd) != std::string::npos)
+        throw std::runtime_error("Invalid redirect URL: " + url);
+
     const std::size_t at = authority.find('@');
+
     if (at != std::string::npos)
+    {
+        // Reject brackets in userinfo
+        if (authority.substr(0, at).find_first_of("[]")
+            != std::string::npos)
+            throw std::runtime_error("Invalid redirect URL: " + url);
+
         hostPort = authority.substr(at + 1);
+    }
 
     if (hostPort.empty() || hostPort[0] == ':')
         throw std::runtime_error("Missing redirect host: " + url);
@@ -601,7 +603,7 @@ void ConfigParser::requireExecutableFile(const std::string& path, const std::str
     if (::stat(path.c_str(), &info) != 0)
         throw std::runtime_error("Cannot access file: " + path + " in " + context);
 
-    // S_ISDIR() -> validate file or not
+    // Require a regular file
     if (!S_ISREG(info.st_mode))
         throw std::runtime_error("Not a regular file: " + path + " in " + context);
 
@@ -647,11 +649,18 @@ void ConfigParser::validateListenConflicts(const Config& config) const
         while (j < servers.size())
         {
             const ServerConfig& second = servers[j];
+            const bool samePort = first.getPort() == second.getPort();
+            const bool sameHost = first.getHost() == second.getHost();
+            const bool hasWildcard = first.getHost() == "0.0.0.0" || second.getHost() == "0.0.0.0";
 
-            if (first.getPort() == second.getPort() && (first.getHost() == second.getHost() || first.getHost() == "0.0.0.0" || second.getHost() == "0.0.0.0"))
+            if (samePort && (sameHost || hasWildcard))
             {
                 std::ostringstream message;
-                message << "Conflicting listen addresses: " << first.getHost() << ":" << first.getPort() << " and " << second.getHost() << ":" << second.getPort();
+
+                message << "Conflicting listen addresses: "
+                        << first.getHost() << ":" << first.getPort()
+                        << " and "
+                        << second.getHost() << ":" << second.getPort();
 
                 throw std::runtime_error(message.str());
             }
@@ -685,10 +694,14 @@ std::string ConfigParser::makeAbsoluteConfigPath(const std::string& path) const
     struct stat currentInfo;
 
     if (::stat(pwd.c_str(), &pwdInfo) != 0 || ::stat(".", &currentInfo) != 0)
-        throw std::runtime_error("Cannot verify current directory");
+        throw std::runtime_error("Cannot verify current directory. Use an absolute config path");
 
-    if (!S_ISDIR(pwdInfo.st_mode) || !S_ISDIR(currentInfo.st_mode) || pwdInfo.st_dev != currentInfo.st_dev || pwdInfo.st_ino != currentInfo.st_ino)
-        throw std::runtime_error("PWD does not match current directory");
+    const bool bothDirectories = S_ISDIR(pwdInfo.st_mode) && S_ISDIR(currentInfo.st_mode);
+    const bool sameDevice = pwdInfo.st_dev == currentInfo.st_dev;
+    const bool sameInode = pwdInfo.st_ino == currentInfo.st_ino;
+
+    if (!bothDirectories || !sameDevice || !sameInode)
+        throw std::runtime_error("PWD does not match current directory. Use an absolute config path");
 
     if (pwd[pwd.size() - 1] == '/')
         return pwd + path;
@@ -696,7 +709,7 @@ std::string ConfigParser::makeAbsoluteConfigPath(const std::string& path) const
     return pwd + "/" + path;
 }
 
-// integrated initial called core func
+// Parse and validate the configuration file
 Config ConfigParser::parse(const std::string& configPath)
 {
     this->tokens_.clear();
@@ -739,6 +752,12 @@ void ConfigParser::validateRedirectHostPort(const std::string& hostPort) const
         if (closing == std::string::npos || closing == 1)
             throw std::runtime_error("Invalid redirect host: " + hostPort);
 
+        // Validate IPv6 address
+        const std::string address = hostPort.substr(1, closing - 1);
+
+        if (IpAddress::isValidIpv6Address(address) == false)
+            throw std::runtime_error("Invalid redirect host: " + hostPort);
+
         if (closing + 1 < hostPort.size())
         {
             if (hostPort[closing + 1] != ':')
@@ -747,7 +766,7 @@ void ConfigParser::validateRedirectHostPort(const std::string& hostPort) const
             portPos = closing + 1;
         }
     }
-    // IPv4
+    // IPv4 address or registered name
     else
     {
         portPos = hostPort.find(':');

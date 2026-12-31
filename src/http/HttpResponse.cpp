@@ -74,6 +74,15 @@ void HttpResponse::setHeader(const std::string& key, const std::string& value)
     this->headers_[name] = value;
 }
 
+std::string HttpResponse::formatContentLength(std::size_t size)
+{
+    std::ostringstream length;
+    length.imbue(std::locale::classic());
+    length << size;
+
+    return length.str();
+}
+
 // update Content-Type and Content-Length
 void HttpResponse::updateBodyHeaders(const std::string& contentType)
 {
@@ -82,12 +91,7 @@ void HttpResponse::updateBodyHeaders(const std::string& contentType)
     else
         this->setHeader("Content-Type", contentType);
 
-    std::ostringstream length;
-	// change output template
-    length.imbue(std::locale::classic());
-    length << this->body_.size();
-
-    this->setHeader("Content-Length", length.str());
+    this->setHeader("Content-Length", HttpResponse::formatContentLength(this->body_.size()));
 }
 
 void HttpResponse::setBody(const std::string& body, const std::string& contentType)
@@ -119,16 +123,12 @@ void HttpResponse::reset()
 
 bool HttpResponse::shouldSendBody(int code)
 {
-	if(code != 204 && code != 205 && code != 304)
-		return(true);
-    return(false);
+    return code != 204 && code != 205 && code != 304;
 }
 
 bool HttpResponse::shouldSendContentLength(int code)
 {
-	if(code != 204 && code != 304)
-		return(true);
-    return(false);
+    return code != 204 && code != 304;
 }
 
 const std::string& HttpResponse::getBody() const
@@ -159,12 +159,8 @@ void HttpResponse::appendHeaders(std::string& output) const
 
     if (HttpResponse::shouldSendContentLength(this->statusCode_))
     {
-        std::ostringstream length;
-        length.imbue(std::locale::classic());
-        length << this->getBody().size();
-
         output += "content-length: ";
-        output += length.str();
+        output += HttpResponse::formatContentLength(this->getBody().size());
         output += "\r\n";
     }
 
@@ -214,20 +210,21 @@ std::string HttpResponse::buildDefaultErrorBody(int code)
 
 void HttpResponse::removeBodyHeaders()
 {
-    std::map<std::string, std::string>::iterator it;
-
-    it = this->headers_.begin();
+    std::map<std::string, std::string>::iterator it = this->headers_.begin();
 
     while (it != this->headers_.end())
     {
         const std::string& name = it->first;
 
-        if (name.compare(0, 8, "content-") == 0 || name == "etag" || name == "last-modified" || name == "digest" || name == "repr-digest")
+        const bool isContentHeader = name.compare(0, 8, "content-") == 0;
+        const bool isValidator = name == "etag" || name == "last-modified";
+        const bool isDigest = name == "digest" || name == "repr-digest";
+
+        if (isContentHeader || isValidator || isDigest)
         {
             std::map<std::string, std::string>::iterator current = it;
             ++it;
             this->headers_.erase(current);
-            // 削除対象を保存してからイテレータを進め、削除対象を安全に削除
         }
         else
         {
