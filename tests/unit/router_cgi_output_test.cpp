@@ -1,4 +1,6 @@
+#include "config/ConfigParser.hpp"
 #include "http/Router.hpp"
+
 #include <cassert>
 #include <iostream>
 #include <sstream>
@@ -7,8 +9,7 @@
 static const std::string type = "Content-Type: text/plain\n";
 static const std::string location = "Location: https://example.org/a%20b?q=1#part\n";
 
-static std::string acceptOutput(const std::string& raw, const std::string& status,
-                                const std::string& body)
+static std::string acceptOutput(const std::string& raw, const std::string& status, const std::string& body)
 {
     Router router;
     HttpResponse response;
@@ -157,10 +158,47 @@ static void testLimits()
     const std::string padded = prefix + std::string(8192 - prefix.size() - 2, 'a');
     acceptOutput(padded + "\n\n", "200 OK", "");
     rejectOutput(padded + "a\n\n");
+    const std::string crlf = padded.substr(0, padded.size() - 2);
+    acceptOutput(crlf + "\r\n\r\n", "200 OK", "");
+    rejectOutput(crlf + "a\r\n\r\n");
+    rejectOutput(crlf + "\r\n\r");
     const std::string header = type + "\n";
     const std::string body(8 * 1024 * 1024 - header.size(), 'b');
     acceptOutput(header + body, "200 OK", body);
     rejectOutput(header + body + "b");
+}
+
+static void testCgiErrorPages()
+{
+    ConfigParser parser;
+    const Config config = parser.parse("tests/fixtures/response.conf");
+    const ServerConfig& server = config.getServers().at(0);
+    Router router;
+    HttpResponse response;
+    FileReadRequest file;
+    const std::string fields = type + "Status: 405 \r\nAllow: GET\nContent-Encoding: gzip\nETag: old\n\n";
+    int status = router.parseCgiOutput(fields + "old", response);
+    assert(status == 0);
+    bool needsRead = response.prepareErrorPage(server, file);
+    assert(needsRead && file.contentType == "text/html");
+    assert(response.getBody() == "old");
+    response.finishErrorPage(true, "");
+    const std::string headers = response.serializeHeaders();
+    assert(headers.find("HTTP/1.0 405 \r\n") == 0);
+    assert(headers.find("\r\nallow: GET\r\n") != std::string::npos);
+    assert(headers.find("content-encoding:") == std::string::npos);
+    assert(headers.find("etag:") == std::string::npos);
+    assert(headers.find("\r\ncontent-length: 0\r\n") != std::string::npos);
+    assert(response.getBody().empty());
+
+    status = router.parseCgiOutput(type + "Status: 599 Custom\n\noriginal", response);
+    assert(status == 0);
+    needsRead = response.prepareErrorPage(server, file);
+    assert(!needsRead);
+    assert(response.serializeHeaders().find("HTTP/1.0 599 Custom\r\n") == 0);
+    assert(response.getBody().find("599") != std::string::npos);
+    assert(response.getBody().find("original") == std::string::npos);
+    rejectOutput(type + "Status: 404 Not Found\nContent-Length: 10\n\nshort");
 }
 
 int main()
@@ -170,6 +208,7 @@ int main()
     testRedirects();
     testBodyless();
     testLimits();
+    testCgiErrorPages();
     std::cout << "router_cgi_output_test passed" << std::endl;
     return 0;
 }

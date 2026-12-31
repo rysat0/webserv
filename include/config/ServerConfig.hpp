@@ -12,22 +12,27 @@ class ConfigParser;
 
 class ServerConfig
 {
-public:
-    const std::string& getHost() const;
-    int getPort() const;
-    std::size_t getClientMaxBodySize() const;
-    const std::map<int, std::string>& getErrorPages() const;
-    const std::vector<LocationConfig>& getLocations() const;
+    public:
+        // Listen address
+        const std::string& getHost() const;
+        int getPort() const;
 
-private:
-    friend class ConfigParser;
-    ServerConfig();
+        // 本文の上限はバイト単位,chunkedの場合は復号後の本文に適用
+        std::size_t getClientMaxBodySize() const;
 
-    std::string host_;
-    int port_;
-    std::size_t clientMaxBodySize_;
-    std::map<int, std::string> errorPages_;
-    std::vector<LocationConfig> locations_;
+        // ステータスコードごとにエラーページの絶対パスを保持
+        const std::map<int, std::string>& getErrorPages() const;
+        const std::vector<LocationConfig>& getLocations() const;
+
+    private:
+        friend class ConfigParser;
+        ServerConfig();
+
+        std::string host_;
+        int port_;
+        std::size_t clientMaxBodySize_;
+        std::map<int, std::string> errorPages_;
+        std::vector<LocationConfig> locations_;
 };
 
 #endif

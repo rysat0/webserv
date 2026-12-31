@@ -1,9 +1,9 @@
 #include "config/ConfigParser.hpp"
-#include "tasks/FileTaskRequests.hpp"
-#include <sstream>
 #include "http/HttpResponse.hpp"
+#include "tasks/FileTaskRequests.hpp"
 
 #include <cassert>
+#include <sstream>
 #include <string>
 
 static void testOkResponse()
@@ -183,8 +183,7 @@ static void testPrepareErrorPage(const ServerConfig& server)
     assert(response.getBody() == "abc");
 }
 
-static void testFinishErrorPage(const ServerConfig& server,
-                                bool success, const std::string& body)
+static void testFinishErrorPage(const ServerConfig& server, bool success, const std::string& body)
 {
     HttpResponse response;
     response.setStatus(405, "Custom");
@@ -230,6 +229,58 @@ static void testFinishErrorPage(const ServerConfig& server,
     assertHtml(response);
 }
 
+static void testFinalStatus()
+{
+    HttpResponse response;
+    response.setBody(std::string("a\0b", 3), "application/octet-stream");
+    response.setHeader("Content-Length", "999");
+    response.setHeader("Transfer-Encoding", "chunked");
+    response.setHeader("Connection", "keep-alive");
+
+    const int codes[] = {204, 205, 304, 200};
+    std::size_t i = 0;
+    while (i < sizeof(codes) / sizeof(codes[0]))
+    {
+        response.setStatus(codes[i]);
+        const std::string headers = response.serializeHeaders();
+        assert(headers == response.serializeHeaders());
+        assertOnce(headers, "\r\nconnection: close\r\n");
+        assert(headers.find("transfer-encoding:") == std::string::npos);
+        assert(headers.find("999") == std::string::npos);
+        if (codes[i] == 204 || codes[i] == 304)
+            assert(headers.find("content-length:") == std::string::npos);
+        else if (codes[i] == 205)
+            assertOnce(headers, "\r\ncontent-length: 0\r\n");
+        else
+            assertOnce(headers, "\r\ncontent-length: 3\r\n");
+
+        if (codes[i] == 200)
+            assert(response.getBody() == std::string("a\0b", 3));
+        else
+            assert(response.getBody().empty());
+        ++i;
+    }
+}
+
+static void testEmptyReason(const ServerConfig& server)
+{
+    HttpResponse response;
+    response.setStatus(404, "");
+    response.setBody("old", "application/json");
+    response.setHeader("Content-Encoding", "gzip");
+    response.setHeader("Allow", "GET");
+    FileReadRequest file;
+    const bool needsRead = response.prepareErrorPage(server, file);
+    assert(!needsRead);
+    const std::string headers = response.serializeHeaders();
+    assert(headers.find("HTTP/1.0 404 \r\n") == 0);
+    assert(headers.find("content-encoding:") == std::string::npos);
+    assertOnce(headers, "\r\nallow: GET\r\n");
+    assertHtml(response);
+    response.setStatus(404);
+    assert(response.serializeHeaders().find("HTTP/1.0 404 Not Found\r\n") == 0);
+}
+
 static void testUploadSuccess()
 {
     const std::string filename = "資料 A&B<test>\"'.txt";
@@ -261,6 +312,8 @@ int main()
     assert(config.getServers().size() == 1);
     const ServerConfig& server = config.getServers()[0];
 
+    testFinalStatus();
+    testEmptyReason(server);
     testMakeError(server);
     testPrepareErrorPage(server);
     testFinishErrorPage(server, true, "<h1>Custom error</h1>");

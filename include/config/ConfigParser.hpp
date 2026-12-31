@@ -1,19 +1,22 @@
 #ifndef CONFIG_PARSER_HPP
 #define CONFIG_PARSER_HPP
 
-#include "config/Config.hpp"
 #include "common/IpAddress.hpp"
+#include "config/Config.hpp"
 
 #include <cstddef>
+#include <cstdlib>
+#include <set>
+#include <stdexcept>
 #include <string>
 #include <vector>
-#include <set>
-#include <cstdlib>
 
 class ConfigParser
 {
 	public:
 		ConfigParser();
+
+		// 検証済みのConfigを返す、設定の読み込みや検証に失敗した場合はstd::runtime_errorを出す
 		Config parse(const std::string& configPath);
 
 	private:
@@ -21,7 +24,8 @@ class ConfigParser
 		std::size_t pos_;
 		std::string configDir_;
 
-		// File reading and tokenization
+		// 設定ファイル自体の相対パスは検証済みのPWDを基準にする
+		std::string makeAbsoluteConfigPath(const std::string& path) const;
 		std::string readFile(const std::string& configPath) const;
 		void tokenize(const std::string& text);
 
@@ -48,9 +52,10 @@ class ConfigParser
 		void validateRedirectUrl(const std::string& url) const;
 		void validateRedirectHostPort(const std::string& hostPort) const;
 
-		// Path resolution and file checks
-		std::string makeAbsoluteConfigPath(const std::string& path) const;
+		// 設定内の相対パスは設定ファイルのあるディレクトリを基準にする
 		std::string resolveConfigPath(const std::string& path) const;
+
+		// File system checks
 		void requireDirectory(const std::string& path, const std::string& context) const;
 		void requireExecutableFile(const std::string& path, const std::string& context) const;
 

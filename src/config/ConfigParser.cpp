@@ -1,12 +1,55 @@
 #include "config/ConfigParser.hpp"
 
 #include <fstream>
-#include <stdexcept>
 #include <limits>
-#include <utility>
+#include <locale>
 #include <sstream>
+#include <utility>
+
 #include <sys/stat.h>
 #include <unistd.h>
+
+namespace
+{
+    bool isServeDirective(const std::string& name)
+    {
+        if (name == "root" || name == "alias")
+            return true;
+        if (name == "index" || name == "autoindex")
+            return true;
+        return name == "upload_store" || name == "cgi_extension";
+    }
+
+    bool isValidCgiExtension(const std::string& extension)
+    {
+        static const std::string allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+
+        if (extension.size() < 2 || extension[0] != '.')
+            return false;
+        return extension.find_first_not_of(allowed, 1) == std::string::npos;
+    }
+
+    bool hasTrailingSlash(const std::string& path)
+    {
+        return !path.empty() && path[path.size() - 1] == '/';
+    }
+
+    bool hasValidPercentEncoding(const std::string& url)
+    {
+        static const std::string hex = "0123456789ABCDEFabcdef";
+        std::size_t pos = url.find('%');
+
+        while (pos != std::string::npos)
+        {
+            if (url.size() - pos < 3)
+                return false;
+            if (hex.find(url[pos + 1]) == std::string::npos || hex.find(url[pos + 2]) == std::string::npos)
+                return false;
+            pos = url.find('%', pos + 3);
+        }
+        return true;
+    }
+}
 
 ConfigParser::ConfigParser()
     : pos_(0)
@@ -146,7 +189,6 @@ ServerConfig ConfigParser::parseServer()
         {
             const LocationConfig location = this->parseLocation();
 
-            // Reject duplicate location paths
             if (!locationPaths.insert(location.getPath()).second)
                 throw std::runtime_error("Duplicate location: " + location.getPath());
             server.locations_.push_back(location);
@@ -187,11 +229,8 @@ void ConfigParser::parseServerDirective(ServerConfig& server, std::set<std::stri
 
     const std::vector<std::string> args = this->readArguments(name);
 
-    if (name != "error_page")
-    {
-        if (!seen.insert(name).second)
-            throw std::runtime_error("Duplicate directive: " + name);
-    }
+    if (name != "error_page" && !seen.insert(name).second)
+        throw std::runtime_error("Duplicate directive: " + name);
 
     if (name == "listen")
     {
@@ -223,11 +262,10 @@ void ConfigParser::parseServerDirective(ServerConfig& server, std::set<std::stri
 
 void ConfigParser::requireArgumentCount(const std::vector<std::string>& args, std::size_t minCount, std::size_t maxCount, const std::string& name) const
 {
-    if ((args.size() < minCount) || (args.size() > maxCount))
+    if (args.size() < minCount || args.size() > maxCount)
         throw std::runtime_error("Invalid argument count: " + name);
 }
 
-// char string to base10 nums
 std::size_t ConfigParser::parseDecimal(const std::string& text, std::size_t minValue, std::size_t maxValue, const std::string& context) const
 {
     if (text.empty())
@@ -256,7 +294,6 @@ std::size_t ConfigParser::parseDecimal(const std::string& text, std::size_t minV
     return number;
 }
 
-// parse IP address
 void ConfigParser::parseListen(const std::string& text, std::string& host, int& port) const
 {
     const std::size_t colon = text.find(':');
@@ -264,14 +301,13 @@ void ConfigParser::parseListen(const std::string& text, std::string& host, int& 
     if (colon == std::string::npos)
         throw std::runtime_error("Invalid listen format: " + text);
 
-    // divide by :(address and port num)
     const std::string ipv4 = text.substr(0, colon);
     const std::string portText = text.substr(colon + 1);
 
-    // port limit
     const int parsedPort = static_cast<int>(this->parseDecimal(portText, 1, 65535, "listen port"));
 
     std::ostringstream normalizedHost;
+    normalizedHost.imbue(std::locale::classic());
     std::size_t start = 0;
     std::size_t i = 0;
 
@@ -279,11 +315,9 @@ void ConfigParser::parseListen(const std::string& text, std::string& host, int& 
     {
         std::size_t end = ipv4.find('.', start);
 
-        // Require exactly four IPv4 octets
         if ((i < 3 && end == std::string::npos) || (i == 3 && end != std::string::npos))
             throw std::runtime_error("Invalid IPv4 address: " + ipv4);
 
-        // digits
         if (end == std::string::npos)
             end = ipv4.size();
 
@@ -301,21 +335,17 @@ void ConfigParser::parseListen(const std::string& text, std::string& host, int& 
     port = parsedPort;
 }
 
-// validate config name, vars, duplicates, root and alias coexist
 void ConfigParser::parseLocationDirective(LocationConfig& location, std::set<std::string>& seen)
 {
     const std::string name = this->take();
     const std::string context = name + " in location " + location.path_;
 
-    if (name != "allow_methods" && name != "root" && name != "alias" && name != "index"
-        && name != "autoindex" && name != "upload_store" && name != "cgi_extension" && name != "return")
+    if (name != "allow_methods" && name != "return" && !isServeDirective(name))
         throw std::runtime_error("Unknown directive: " + context);
 
-    // duplicate
     if (!seen.insert(name).second)
         throw std::runtime_error("Duplicate directive: " + context);
 
-    // coexist
     if (seen.count("root") && seen.count("alias"))
         throw std::runtime_error("root and alias cannot coexist: " + context);
 
@@ -323,13 +353,11 @@ void ConfigParser::parseLocationDirective(LocationConfig& location, std::set<std
 
     if (name == "allow_methods")
     {
-        // validate location allow_methods numbers at least 1 up to 3
         this->requireArgumentCount(args, 1, 3, context);
 
         std::size_t i = 0;
         while (i < args.size())
         {
-            // these three are allowed method in this assignment
             if (args[i] != "GET" && args[i] != "POST" && args[i] != "DELETE")
                 throw std::runtime_error("Invalid method: " + context);
 
@@ -377,37 +405,26 @@ void ConfigParser::parseLocationDirective(LocationConfig& location, std::set<std
     }
     else if (name == "cgi_extension")
     {
-        // Accept "off" or a CGI extension and interpreter path
         this->requireArgumentCount(args, 1, 2, context);
 
-        if (args.size() == 1)
-        {
-            if (args[0] != "off")
-                throw std::runtime_error("Invalid CGI setting: " + context);
-        }
-        else
-        {
-            const std::string allowed =
-                "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+        if (args.size() == 1 && args[0] == "off")
+            return;
 
-            // Validate the extension and absolute interpreter path
-            if (args[0].size() < 2 || args[0][0] != '.' || args[0].find_first_not_of(allowed, 1) != std::string::npos || args[1].empty() || args[1][0] != '/')
-                throw std::runtime_error("Invalid CGI setting: " + context);
+        if (args.size() != 2 || !isValidCgiExtension(args[0]))
+            throw std::runtime_error("Invalid CGI setting: " + context);
+        if (args[1].empty() || args[1][0] != '/')
+            throw std::runtime_error("Invalid CGI setting: " + context);
 
-            location.cgiExtension_ = args[0];
-            location.cgiInterpreter_ = args[1];
-        }
+        location.cgiExtension_ = args[0];
+        location.cgiInterpreter_ = args[1];
     }
     else if (name == "return")
     {
-        // Require a redirect status code and an absolute HTTP(S) URL
         this->requireArgumentCount(args, 2, 2, context);
 
         if (args[0].size() != 3)
             throw std::runtime_error("Invalid redirect code: " + context);
 
-        // 301 Moved Permanently
-        // 302 Found(temporarily)
         location.redirectCode_ = static_cast<int>(this->parseDecimal(args[0], 301, 302, context));
 
         this->validateRedirectUrl(args[1]);
@@ -418,8 +435,7 @@ void ConfigParser::parseLocationDirective(LocationConfig& location, std::set<std
 
 void ConfigParser::validateLocationPrefix(const std::string& prefix) const
 {
-    const std::string allowed =
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/-._~";
+    const std::string allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/-._~";
 
     if (prefix.empty() || prefix[0] != '/')
         throw std::runtime_error("Invalid location prefix: " + prefix);
@@ -430,7 +446,6 @@ void ConfigParser::validateLocationPrefix(const std::string& prefix) const
     if (prefix.find("//") != std::string::npos)
         throw std::runtime_error("Duplicate slash in location: " + prefix);
 
-    // after '/'
     std::size_t start = 1;
 
     while (start < prefix.size())
@@ -448,9 +463,52 @@ void ConfigParser::validateLocationPrefix(const std::string& prefix) const
     }
 }
 
+void ConfigParser::validateRedirectHostPort(const std::string& hostPort) const
+{
+    std::size_t portPos = std::string::npos;
+
+    if (hostPort.empty())
+        throw std::runtime_error("Missing redirect host");
+
+    if (hostPort[0] == '[')
+    {
+        const std::size_t closing = hostPort.find(']');
+
+        if (closing == std::string::npos || closing == 1)
+            throw std::runtime_error("Invalid redirect host: " + hostPort);
+
+        const std::string address = hostPort.substr(1, closing - 1);
+
+        if (IpAddress::isValidIpv6Address(address) == false)
+            throw std::runtime_error("Invalid redirect host: " + hostPort);
+
+        if (closing + 1 < hostPort.size())
+        {
+            if (hostPort[closing + 1] != ':')
+                throw std::runtime_error("Invalid redirect host: " + hostPort);
+
+            portPos = closing + 1;
+        }
+    }
+    else
+    {
+        portPos = hostPort.find(':');
+
+        const std::string host = hostPort.substr(0, portPos);
+        const std::string allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~!$&'()*+,;=%";
+
+        if (host.empty() || host.find_first_not_of(allowed) != std::string::npos)
+            throw std::runtime_error("Invalid redirect host: " + hostPort);
+    }
+
+    if (portPos != std::string::npos)
+    {
+        this->parseDecimal(hostPort.substr(portPos + 1), 1, 65535, "redirect port");
+    }
+}
+
 void ConfigParser::validateRedirectUrl(const std::string& url) const
 {
-    // example:  https://user@example.com:8080/path?q=1
     std::size_t hostStart = 0;
 
     if (url.compare(0, 7, "http://") == 0)
@@ -466,10 +524,8 @@ void ConfigParser::validateRedirectUrl(const std::string& url) const
     if (authority.empty())
         throw std::runtime_error("Missing redirect host: " + url);
 
-    // in this example, authority/hostport is user@example.com:8080
     std::string hostPort = authority;
 
-    // Reject brackets outside the authority
     if (hostEnd != std::string::npos
         && url.find_first_of("[]", hostEnd) != std::string::npos)
         throw std::runtime_error("Invalid redirect URL: " + url);
@@ -478,7 +534,6 @@ void ConfigParser::validateRedirectUrl(const std::string& url) const
 
     if (at != std::string::npos)
     {
-        // Reject brackets in userinfo
         if (authority.substr(0, at).find_first_of("[]")
             != std::string::npos)
             throw std::runtime_error("Invalid redirect URL: " + url);
@@ -489,45 +544,35 @@ void ConfigParser::validateRedirectUrl(const std::string& url) const
     if (hostPort.empty() || hostPort[0] == ':')
         throw std::runtime_error("Missing redirect host: " + url);
 
-    const std::string allowed =
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?#[]@!$&'()*+,;=%";
+    const std::string allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?#[]@!$&'()*+,;=%";
 
     if (url.find_first_not_of(allowed) != std::string::npos)
         throw std::runtime_error("Invalid character in redirect URL: " + url);
 
-    const std::string hexChars = "0123456789ABCDEFabcdef";
+    // Check escapes without decoding or rewriting the Location value.
+    if (!hasValidPercentEncoding(url))
+        throw std::runtime_error("Invalid percent encoding in redirect URL: " + url);
 
-    std::size_t i = 0;
-
-    while (i < url.size())
-    {
-        if (url[i] == '%')
-        {
-            if (url.size() - i < 3 || hexChars.find(url[i + 1]) == std::string::npos || hexChars.find(url[i + 2]) == std::string::npos)
-                throw std::runtime_error("Invalid percent encoding in redirect URL: " + url);
-            i = i + 3;
-        }
-        else
-            ++i;
-    }
     this->validateRedirectHostPort(hostPort);
 }
 
-// fill out all the configs regarding to validations
 void ConfigParser::finishLocation(LocationConfig& location, const std::set<std::string>& seen) const
 {
     const std::string context = "location " + location.path_;
 
-    // default method as GET
     if (seen.count("allow_methods") == 0)
         location.allowedMethods_.insert("GET");
 
     if (location.kind_ == LocationConfig::REDIRECT)
     {
-        if (seen.count("root") || seen.count("alias") || seen.count("index") || seen.count("autoindex")
-            || seen.count("upload_store") || seen.count("cgi_extension"))
-            throw std::runtime_error("Invalid directive in redirect: " + context);
-
+        // Explicit "off" still counts as a directive in a redirect location.
+        std::set<std::string>::const_iterator it = seen.begin();
+        while (it != seen.end())
+        {
+            if (isServeDirective(*it))
+                throw std::runtime_error("Invalid directive in redirect: " + context + " (" + *it + ")");
+            ++it;
+        }
         return;
     }
 
@@ -539,7 +584,7 @@ void ConfigParser::finishLocation(LocationConfig& location, const std::set<std::
 
     if (location.pathMode_ == LocationConfig::ALIAS)
     {
-        if (location.path_[location.path_.size() - 1] != '/' || location.basePath_[location.basePath_.size() - 1] != '/')
+        if (!hasTrailingSlash(location.path_) || !hasTrailingSlash(location.basePath_))
             throw std::runtime_error("Alias requires trailing slash: " + context);
     }
 
@@ -570,7 +615,6 @@ void ConfigParser::finishLocation(LocationConfig& location, const std::set<std::
         this->requireExecutableFile(location.cgiInterpreter_, context);
 }
 
-
 std::string ConfigParser::resolveConfigPath(const std::string& path) const
 {
     if (path.empty())
@@ -586,12 +630,9 @@ void ConfigParser::requireDirectory(const std::string& path, const std::string& 
 {
     struct stat info;
 
-    // 指定したパスのファイル情報をstruct statに書き込む（system call）
-    // '::' means global namespace
     if (::stat(path.c_str(), &info) != 0)
         throw std::runtime_error("Cannot access directory: " + path + " in " + context);
 
-    // S_ISDIR() -> validate dir or not
     if (!S_ISDIR(info.st_mode))
         throw std::runtime_error("Not a directory: " + path + " in " + context);
 }
@@ -603,7 +644,6 @@ void ConfigParser::requireExecutableFile(const std::string& path, const std::str
     if (::stat(path.c_str(), &info) != 0)
         throw std::runtime_error("Cannot access file: " + path + " in " + context);
 
-    // Require a regular file
     if (!S_ISREG(info.st_mode))
         throw std::runtime_error("Not a regular file: " + path + " in " + context);
 
@@ -613,7 +653,6 @@ void ConfigParser::requireExecutableFile(const std::string& path, const std::str
 
 void ConfigParser::finishServer(ServerConfig& server, const std::set<std::string>& seen) const
 {
-    // default
     if (seen.count("listen") == 0)
     {
         server.host_ = "0.0.0.0";
@@ -626,6 +665,7 @@ void ConfigParser::finishServer(ServerConfig& server, const std::set<std::string
     if (server.locations_.empty())
         throw std::runtime_error("Server must contain at least one location");
 
+    // Error pages are read on demand with a built-in fallback.
     std::map<int, std::string>::iterator it = server.errorPages_.begin();
 
     while (it != server.errorPages_.end())
@@ -635,7 +675,6 @@ void ConfigParser::finishServer(ServerConfig& server, const std::set<std::string
     }
 }
 
-// search Address:port conflict by double loop
 void ConfigParser::validateListenConflicts(const Config& config) const
 {
     const std::vector<ServerConfig>& servers = config.getServers();
@@ -670,13 +709,13 @@ void ConfigParser::validateListenConflicts(const Config& config) const
     }
 }
 
-
 std::string ConfigParser::makeAbsoluteConfigPath(const std::string& path) const
 {
     if (path.empty())
         throw std::runtime_error("Empty config file path");
+    if (path.find('\0') != std::string::npos)
+        throw std::runtime_error("NUL byte in config file path");
 
-    // already absolute path
     if (path[0] == '/')
         return path;
 
@@ -696,6 +735,7 @@ std::string ConfigParser::makeAbsoluteConfigPath(const std::string& path) const
     if (::stat(pwd.c_str(), &pwdInfo) != 0 || ::stat(".", &currentInfo) != 0)
         throw std::runtime_error("Cannot verify current directory. Use an absolute config path");
 
+    // PWD must identify the current directory before it can be used as a base.
     const bool bothDirectories = S_ISDIR(pwdInfo.st_mode) && S_ISDIR(currentInfo.st_mode);
     const bool sameDevice = pwdInfo.st_dev == currentInfo.st_dev;
     const bool sameInode = pwdInfo.st_ino == currentInfo.st_ino;
@@ -703,13 +743,12 @@ std::string ConfigParser::makeAbsoluteConfigPath(const std::string& path) const
     if (!bothDirectories || !sameDevice || !sameInode)
         throw std::runtime_error("PWD does not match current directory. Use an absolute config path");
 
-    if (pwd[pwd.size() - 1] == '/')
+    if (hasTrailingSlash(pwd))
         return pwd + path;
 
     return pwd + "/" + path;
 }
 
-// Parse and validate the configuration file
 Config ConfigParser::parse(const std::string& configPath)
 {
     this->tokens_.clear();
@@ -735,52 +774,4 @@ Config ConfigParser::parse(const std::string& configPath)
     this->validateListenConflicts(config);
 
     return config;
-}
-
-void ConfigParser::validateRedirectHostPort(const std::string& hostPort) const
-{
-    std::size_t portPos = std::string::npos;
-
-    if (hostPort.empty())
-        throw std::runtime_error("Missing redirect host");
-
-    // IPv6
-    if (hostPort[0] == '[')
-    {
-        const std::size_t closing = hostPort.find(']');
-
-        if (closing == std::string::npos || closing == 1)
-            throw std::runtime_error("Invalid redirect host: " + hostPort);
-
-        // Validate IPv6 address
-        const std::string address = hostPort.substr(1, closing - 1);
-
-        if (IpAddress::isValidIpv6Address(address) == false)
-            throw std::runtime_error("Invalid redirect host: " + hostPort);
-
-        if (closing + 1 < hostPort.size())
-        {
-            if (hostPort[closing + 1] != ':')
-                throw std::runtime_error("Invalid redirect host: " + hostPort);
-
-            portPos = closing + 1;
-        }
-    }
-    // IPv4 address or registered name
-    else
-    {
-        portPos = hostPort.find(':');
-
-        const std::string host = hostPort.substr(0, portPos);
-        const std::string allowed =
-            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~!$&'()*+,;=%";
-
-        if (host.empty() || host.find_first_not_of(allowed) != std::string::npos)
-            throw std::runtime_error("Invalid redirect host: " + hostPort);
-    }
-
-    if (portPos != std::string::npos)
-    {
-        this->parseDecimal(hostPort.substr(portPos + 1), 1, 65535, "redirect port");
-    }
 }

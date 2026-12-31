@@ -2,7 +2,41 @@
 #include "config/ServerConfig.hpp"
 #include "tasks/FileTaskRequests.hpp"
 
-HttpResponse::HttpResponse(): statusCode_(200), reasonPhrase_("OK")
+namespace
+{
+    bool isBodyHeader(const std::string& name)
+    {
+        if (name.compare(0, 8, "content-") == 0)
+            return true;
+        if (name == "etag" || name == "last-modified")
+            return true;
+        return name == "digest" || name == "repr-digest";
+    }
+
+    void appendEscapedFilename(std::string& body, const std::string& filename)
+    {
+        std::size_t i = 0;
+
+        while (i < filename.size())
+        {
+            if (filename[i] == '&')
+                body += "&amp;";
+            else if (filename[i] == '<')
+                body += "&lt;";
+            else if (filename[i] == '>')
+                body += "&gt;";
+            else if (filename[i] == '"')
+                body += "&quot;";
+            else if (filename[i] == '\'')
+                body += "&#39;";
+            else
+                body += filename[i];
+            ++i;
+        }
+    }
+}
+
+HttpResponse::HttpResponse() : statusCode_(200), reasonPhrase_(HttpResponse::defaultReasonPhrase(200))
 {
 }
 
@@ -49,8 +83,7 @@ const char* HttpResponse::defaultReasonPhrase(int code)
 
 void HttpResponse::setStatus(int code)
 {
-    this->statusCode_ = code;
-    this->reasonPhrase_ = HttpResponse::defaultReasonPhrase(code);
+    this->setStatus(code, HttpResponse::defaultReasonPhrase(code));
 }
 
 void HttpResponse::setStatus(int code, const std::string& reason)
@@ -59,7 +92,6 @@ void HttpResponse::setStatus(int code, const std::string& reason)
     this->reasonPhrase_ = reason;
 }
 
-// A -> a
 void HttpResponse::setHeader(const std::string& key, const std::string& value)
 {
     std::string name = key;
@@ -83,7 +115,6 @@ std::string HttpResponse::formatContentLength(std::size_t size)
     return length.str();
 }
 
-// update Content-Type and Content-Length
 void HttpResponse::updateBodyHeaders(const std::string& contentType)
 {
     if (contentType.empty())
@@ -113,7 +144,7 @@ void HttpResponse::setBodyBySwap(std::string& body, const std::string& contentTy
 void HttpResponse::reset()
 {
     std::string emptyBody;
-    std::string defaultReason("OK");
+    std::string defaultReason(HttpResponse::defaultReasonPhrase(200));
 
     this->body_.swap(emptyBody);
     this->reasonPhrase_.swap(defaultReason);
@@ -140,16 +171,18 @@ const std::string& HttpResponse::getBody() const
     return this->body_;
 }
 
-
 void HttpResponse::appendHeaders(std::string& output) const
 {
     std::map<std::string, std::string>::const_iterator it = this->headers_.begin();
 
     while (it != this->headers_.end())
     {
-        if (it->first != "content-length" && it->first != "connection" && it->first != "transfer-encoding")
+        // Content-Length and Connection are generated from the final response.
+        const std::string& name = it->first;
+        const bool generated = name == "content-length" || name == "connection";
+        if (!generated && name != "transfer-encoding")
         {
-            output += it->first;
+            output += name;
             output += ": ";
             output += it->second;
             output += "\r\n";
@@ -214,22 +247,10 @@ void HttpResponse::removeBodyHeaders()
 
     while (it != this->headers_.end())
     {
-        const std::string& name = it->first;
-
-        const bool isContentHeader = name.compare(0, 8, "content-") == 0;
-        const bool isValidator = name == "etag" || name == "last-modified";
-        const bool isDigest = name == "digest" || name == "repr-digest";
-
-        if (isContentHeader || isValidator || isDigest)
-        {
-            std::map<std::string, std::string>::iterator current = it;
-            ++it;
+        std::map<std::string, std::string>::iterator current = it;
+        ++it;
+        if (isBodyHeader(current->first))
             this->headers_.erase(current);
-        }
-        else
-        {
-            ++it;
-        }
     }
 }
 
@@ -240,8 +261,7 @@ bool HttpResponse::prepareErrorPage(const ServerConfig& config, FileReadRequest&
 
     const std::map<int, std::string>& errorPages = config.getErrorPages();
 
-    std::map<int, std::string>::const_iterator it;
-    it = errorPages.find(this->statusCode_);
+    std::map<int, std::string>::const_iterator it = errorPages.find(this->statusCode_);
 
     if (it != errorPages.end())
     {
@@ -250,53 +270,29 @@ bool HttpResponse::prepareErrorPage(const ServerConfig& config, FileReadRequest&
         return true;
     }
 
-    const std::string body = HttpResponse::buildDefaultErrorBody(this->statusCode_);
-
-    this->removeBodyHeaders();
-    this->setBody(body, "text/html");
-
+    // 未指定時も読み取り失敗時と同じ内蔵 HTML を使う。
+    this->finishErrorPage(false, std::string());
     return false;
 }
 
 void HttpResponse::finishErrorPage(bool readSucceeded, const std::string& body)
 {
-    if (readSucceeded == true)
+    this->removeBodyHeaders();
+
+    // 空ファイルも読み取り成功ならそのまま採用
+    if (readSucceeded)
     {
-        this->removeBodyHeaders();
         this->setBody(body, "text/html");
         return;
     }
 
-    const std::string defaultBody = HttpResponse::buildDefaultErrorBody(this->statusCode_);
-
-    this->removeBodyHeaders();
-    this->setBody(defaultBody, "text/html");
+    std::string defaultBody = HttpResponse::buildDefaultErrorBody(this->statusCode_);
+    this->setBodyBySwap(defaultBody, "text/html");
 }
 
 HttpResponse HttpResponse::makeUploadSuccess(const std::string& filename)
 {
     HttpResponse response;
-    std::string escaped;
-    std::size_t i = 0;
-
-    // iterate every char in filename(to escape specialized chars)
-    while (i < filename.size())
-    {
-        if (filename[i] == '&')
-            escaped += "&amp;";
-        else if (filename[i] == '<')
-            escaped += "&lt;";
-        else if (filename[i] == '>')
-            escaped += "&gt;";
-        else if (filename[i] == '"')
-            escaped += "&quot;";
-        else if (filename[i] == '\'')
-            escaped += "&#39;";
-        else
-            escaped += filename[i];
-        ++i;
-    }
-
     std::string body;
 
     body += "<!DOCTYPE html>\n";
@@ -307,7 +303,7 @@ HttpResponse HttpResponse::makeUploadSuccess(const std::string& filename)
     body += "<body>\n";
     body += "<h1>Upload Successful</h1>\n";
     body += "<p>Filename: ";
-    body += escaped;
+    appendEscapedFilename(body, filename);
     body += "</p>\n";
     body += "</body>\n";
     body += "</html>\n";

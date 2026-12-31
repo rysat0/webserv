@@ -16,6 +16,8 @@ static std::size_t cases = 0;
 
 static void verify(const HttpRequest& request, int expected, const std::string& body)
 {
+    if (expected == complete || expected == incomplete)
+        assert(request.getErrorCode() == 0);
     if (expected == complete)
     {
         assert(request.getState() == HttpRequest::COMPLETE);
@@ -31,8 +33,7 @@ static void verify(const HttpRequest& request, int expected, const std::string& 
 }
 
 // Check both a single read and byte-at-a-time delivery.
-static void check(const std::string& raw, int expected,
-                  const std::string& body = "", std::size_t limit = 1024)
+static void check(const std::string& raw, int expected, const std::string& body = "", std::size_t limit = 1024)
 {
     HttpRequest whole(limit);
     whole.appendData(raw.data(), raw.size());
@@ -250,6 +251,38 @@ static void testAllSplits(const std::string& raw, const std::string& body)
     ++cases;
 }
 
+static void checkErrorAtEverySplit(const std::string& raw, int code)
+{
+    std::size_t split = 0;
+    while (split <= raw.size())
+    {
+        HttpRequest request(4);
+        request.appendData(raw.data(), split);
+        request.appendData(raw.data() + split, raw.size() - split);
+        verify(request, code, "");
+        const std::string body = request.getBody();
+        request.appendData(getLine.data(), getLine.size());
+        verify(request, code, "");
+        assert(request.getBody() == body);
+        ++split;
+    }
+    ++cases;
+}
+
+static void testErrorPriority()
+{
+    const std::string expect = "Expect: 100-continue\r\n\r\n";
+    const std::string large = "Content-Length: 5\r\n";
+    const std::string unsupported = "Transfer-Encoding: gzip, chunked\r\n";
+    checkErrorAtEverySplit(post + large + "Connection: bad name\r\n" + expect, 400);
+    checkErrorAtEverySplit(post + large + expect, 413);
+    checkErrorAtEverySplit(post + unsupported + "Connection: bad name\r\n" + expect, 400);
+    checkErrorAtEverySplit(post + unsupported + expect, 501);
+    checkErrorAtEverySplit(post + "Transfer-Encoding: chunked\r\n" + expect + "X\r\n", 417);
+    checkErrorAtEverySplit(chunked + "2\r\nab\r\n3\r\n", 413);
+    checkErrorAtEverySplit(chunked + "2\r\nab\r\n0\r\nBad : x\r\n\r\n", 400);
+}
+
 static void testLimits()
 {
     // Include CRLF in the request line and the final empty line in headers.
@@ -299,8 +332,7 @@ static void testReleaseBody()
     ++cases;
 }
 
-static void checkChunk(const std::string& data, int code,
-                       const std::string& body = "", std::size_t limit = 10)
+static void checkChunk(const std::string& data, int code, const std::string& body = "", std::size_t limit = 10)
 {
     check(chunked + data, code, body, limit);
 }
@@ -422,6 +454,8 @@ int main()
     testConnectionAndExpect();
     testTransferEncoding();
     testLimits();
+    testErrorPriority();
+    testAllSplits(chunked + "3;key=\"a;b\"\r\nabc\r\n0;done\r\nX-End: yes\r\n\r\n", "abc");
     testReleaseBody();
     testChunks();
 

@@ -10,6 +10,7 @@ class ConfigParser;
 class Config
 {
 public:
+    // 取得した参照を使い終えるまで呼び出し元でconst Configを保持
     const std::vector<ServerConfig>& getServers() const;
 
 private:

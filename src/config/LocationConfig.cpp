@@ -10,19 +10,14 @@ const std::string& LocationConfig::getPath() const
     return this->path_;
 }
 
-LocationConfig::Kind LocationConfig::getKind() const
-{
-    return this->kind_;
-}
-
-bool LocationConfig::getAutoindex() const
-{
-    return this->autoindex_;
-}
-
 const std::set<std::string>& LocationConfig::getAllowedMethods() const
 {
     return this->allowedMethods_;
+}
+
+LocationConfig::Kind LocationConfig::getKind() const
+{
+    return this->kind_;
 }
 
 LocationConfig::PathMode LocationConfig::getPathMode() const
@@ -38,6 +33,11 @@ const std::string& LocationConfig::getBasePath() const
 const std::string& LocationConfig::getIndex() const
 {
     return this->index_;
+}
+
+bool LocationConfig::getAutoindex() const
+{
+    return this->autoindex_;
 }
 
 const std::string& LocationConfig::getUploadPath() const

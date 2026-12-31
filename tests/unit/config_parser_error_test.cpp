@@ -1,6 +1,6 @@
+#include "TestDirectory.hpp"
 #include "config/ConfigParser.hpp"
 
-#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -21,15 +21,9 @@ static std::string location(const std::string& directives)
     return "server { location / { " + directives + " } }";
 }
 
-static bool checkError(const ErrorCase& test)
+static bool checkError(TestDirectory& dir, const ErrorCase& test)
 {
-    const std::string path = "invalid.conf";
-    std::ofstream file(path.c_str(), std::ios::binary);
-    file << test.config;
-    file.close();
-    if (file.fail())
-        throw std::runtime_error("Cannot write " + path);
-
+    const std::string path = dir.write("invalid.conf", test.config);
     ConfigParser parser;
     try
     {
@@ -48,13 +42,7 @@ static bool checkError(const ErrorCase& test)
 
 int main()
 {
-    std::ifstream existing("invalid.conf");
-    if (existing.good())
-    {
-        std::cerr << "Run in an empty temporary directory" << std::endl;
-        return 1;
-    }
-
+    TestDirectory dir;
     const std::string local = "listen 127.0.0.1:8080;";
     const std::string wildcard = "listen 0.0.0.0:8080;";
     const ErrorCase tests[] = {
@@ -68,6 +56,11 @@ int main()
         {location("unknown on;"), "Unknown directive"},
         {"server { location / { root .; } location / { root .; } }", "Duplicate location"},
 
+        {server("listen \"127.0.0.1:80\";"), "Unsupported character"},
+        {location("root $dir;"), "Unsupported character"},
+        {"server { location / { root .; }", "Expected '}'"},
+        {location("location /nested { root .; }"), "Unknown directive"},
+
         // Listen endpoints and conflicts
         {server("listen 8080;"), "Invalid listen format"},
         {server("listen 127.0.0.1:0;"), "Numeric value too small"},
@@ -78,6 +71,10 @@ int main()
         {server(local) + server(local), "Conflicting listen addresses"},
         {server(wildcard) + server(local), "Conflicting listen addresses"},
         {server(local) + server(wildcard), "Conflicting listen addresses"},
+
+        {server(local) + server("listen 127.000.0.1:08080;"), "Conflicting listen addresses"},
+        {server("listen 127..0.1:80;"), "Empty numeric value"},
+        {server("listen 127.0.0.1:80:81;"), "Invalid numeric value"},
 
         // Body limit and error pages
         {server("client_max_body_size 0;"), "Numeric value too small"},
@@ -113,7 +110,16 @@ int main()
         {location("upload_store .; cgi_extension .py /usr/bin/python3;"), "Upload and CGI"},
         {location("allow_methods DELETE; cgi_extension .py /usr/bin/python3;"), "DELETE cannot"},
 
+        {location("cgi_extension . /usr/bin/python3;"), "Invalid CGI setting"},
+        {location("cgi_extension off /usr/bin/python3;"), "Invalid CGI setting"},
+        {location("root .; cgi_extension .py /tmp;"), "Not a regular file"},
+
         // Redirects
+        {location("return 302 https://example.com/%;"), "Invalid percent encoding"},
+        {location("return 302 https://example.com/%2;"), "Invalid percent encoding"},
+        {location("return 301 https://example.com/; autoindex off;"), "Invalid directive in redirect"},
+        {location("upload_store off; return 301 https://example.com/;"), "Invalid directive in redirect"},
+        {location("return 301 https://example.com/; cgi_extension off;"), "Invalid directive in redirect"},
         {location("return 303 http://example.com/;"), "Numeric value too large"},
         {location("return 302 /relative;"), "Invalid redirect scheme"},
         {location("return 302 http:///path;"), "Missing redirect host"},
@@ -126,7 +132,7 @@ int main()
     std::size_t failures = 0;
     while (i < count)
     {
-        if (checkError(tests[i]) == false)
+        if (checkError(dir, tests[i]) == false)
             ++failures;
         ++i;
     }

@@ -6,77 +6,60 @@ bool IpAddress::isValidH16(const std::string& value)
 
     if (value.empty() || value.size() > 4)
         return false;
-    if (value.find_first_not_of(hexChars) != std::string::npos)
-        return false;
-    return true;
+    return value.find_first_not_of(hexChars) == std::string::npos;
 }
 
 bool IpAddress::isValidIpv4Address(const std::string& value)
 {
     std::size_t pos = 0;
-    std::size_t count = 0;
+    std::size_t octetCount = 0;
 
-    while (count < 4)
+    while (octetCount < 4)
     {
+        if (octetCount != 0)
+        {
+            if (pos == value.size() || value[pos] != '.')
+                return false;
+            ++pos;
+        }
+
         const std::size_t start = pos;
         int octet = 0;
 
-        // Read decimal digits
         while (pos < value.size() && value[pos] >= '0' && value[pos] <= '9')
         {
-            // Maximum three digits
             if (pos - start >= 3)
                 return false;
             octet = octet * 10 + (value[pos] - '0');
             ++pos;
         }
 
-        // Empty octet
-        if (pos == start)
+        if (pos == start || octet > 255)
             return false;
 
-        // Reject leading zeros
+        // 単独の 0 は許可し、01 や 001 は拒否する。
         if (pos - start > 1 && value[start] == '0')
             return false;
 
-        // Validate range
-        if (octet > 255)
-            return false;
-
-        ++count;
-
-        // Check separator
-        if (count < 4)
-        {
-            if (pos >= value.size() || value[pos] != '.')
-                return false;
-
-            ++pos;
-        }
+        ++octetCount;
     }
 
-    // Reject trailing characters
-    if (pos != value.size())
-        return false;
-
-    return true;
+    return pos == value.size();
 }
 
 bool IpAddress::countIpv6Groups(const std::string& part, bool allowIpv4, std::size_t& count)
 {
-    count = 0;
-
-    // Either side of "::" may be empty.
-    if (part.empty())
-        return true;
-
+    // Either side of "::" may contain zero groups.
     std::size_t pos = 0;
     std::size_t groups = 0;
 
     while (pos < part.size())
     {
         const std::size_t end = part.find(':', pos);
-        const std::string group = part.substr(pos, end - pos);
+        std::size_t length = part.size() - pos;
+        if (end != std::string::npos)
+            length = end - pos;
+        const std::string group = part.substr(pos, length);
 
         if (group.find('.') != std::string::npos)
         {
@@ -110,10 +93,12 @@ bool IpAddress::countIpv6Groups(const std::string& part, bool allowIpv4, std::si
 
 bool IpAddress::isValidIpv6Address(const std::string& value)
 {
-    // Find compression marker
-    const std::string::size_type pos = value.find("::");
+    // 最長は16進数6組と区切りのコロン6個、末尾のIPv4アドレス15文字
+    const std::size_t maxLength = 6 * 5 + 15;
+    if (value.empty() || value.size() > maxLength)
+        return false;
 
-    // Without compression
+    const std::size_t pos = value.find("::");
     if (pos == std::string::npos)
     {
         std::size_t count = 0;
@@ -124,18 +109,17 @@ bool IpAddress::isValidIpv6Address(const std::string& value)
         return count == 8;
     }
 
-    // Reject multiple compression markers
+    // pos + 1 から探すと ":::" のように重なる区切りも検出
     if (value.find("::", pos + 1) != std::string::npos)
         return false;
 
     std::size_t leftCount = 0;
     std::size_t rightCount = 0;
 
-    // Validate left side
+    // An embedded IPv4 address can only appear after the compression marker.
     if (IpAddress::countIpv6Groups(value.substr(0, pos), false, leftCount) == false)
         return false;
 
-    // Validate right side
     if (IpAddress::countIpv6Groups(value.substr(pos + 2), true, rightCount) == false)
         return false;
 

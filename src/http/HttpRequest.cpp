@@ -16,12 +16,9 @@ namespace
 
     bool isTargetChar(char byte)
     {
-        static const std::string allowed =
-            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~!$&'()*+,;=:@/";
+        static const std::string allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~!$&'()*+,;=:@/";
 
-		if(allowed.find(byte) != std::string::npos)
-			return (true);
-        return (false);
+        return allowed.find(byte) != std::string::npos;
     }
 
     int hexValue(char byte)
@@ -35,14 +32,11 @@ namespace
         return -1;
     }
 
-	// pos means position of '%'
-	// "%xx to bytes"
     int readPercentByte(const std::string& text, std::size_t pos)
     {
-        if (text.size() - pos < 3)
+        if (pos >= text.size() || text.size() - pos < 3)
             return -1;
 
-		// 10 to 16
         const int high = hexValue(text[pos + 1]);
         const int low = hexValue(text[pos + 2]);
         if (high < 0 || low < 0)
@@ -51,134 +45,162 @@ namespace
         return high * 16 + low;
     }
 
-	bool normalizePath(const std::string& decodedPath, std::string& normalizedPath)
-	{
-		const std::size_t lastSlash = decodedPath.rfind('/');
-		const std::string lastPart = decodedPath.substr(lastSlash + 1);
-		const bool keepTrailingSlash = lastPart.empty() || lastPart == "." || lastPart == "..";
+    bool normalizePath(const std::string& decodedPath, std::string& normalizedPath)
+    {
+        const std::size_t lastSlash = decodedPath.rfind('/');
+        const std::string lastPart = decodedPath.substr(lastSlash + 1);
+        const bool keepTrailingSlash = lastPart.empty() || lastPart == "." || lastPart == "..";
 
-		std::vector<std::string> parts;
-		std::size_t start = 1;
+        std::vector<std::string> parts;
+        std::size_t start = 1;
 
-		while (start < decodedPath.size())
-		{
-			std::size_t end = decodedPath.find('/', start);
-			if (end == std::string::npos)
-				end = decodedPath.size();
+        while (start < decodedPath.size())
+        {
+            std::size_t end = decodedPath.find('/', start);
+            if (end == std::string::npos)
+                end = decodedPath.size();
 
-			const std::string part = decodedPath.substr(start, end - start);
-			if (part == "..")
-			{
-				if (parts.empty())
-					return false;
-				parts.pop_back();
-			}
-			else if (!part.empty() && part != ".")
-			{
-				parts.push_back(part);
-			}
+            const std::string part = decodedPath.substr(start, end - start);
+            if (part == "..")
+            {
+                if (parts.empty())
+                    return false;
+                parts.pop_back();
+            }
+            else if (!part.empty() && part != ".")
+            {
+                parts.push_back(part);
+            }
 
-			start = end + 1;
-		}
+            start = end + 1;
+        }
 
-		normalizedPath = "/";
-		std::size_t i = 0;
+        normalizedPath = "/";
+        std::size_t i = 0;
 
-		while (i < parts.size())
-		{
-			if (i != 0)
-				normalizedPath += '/';
-			normalizedPath += parts[i];
-			++i;
-		}
-		if (keepTrailingSlash && normalizedPath != "/")
-			normalizedPath += '/';
+        while (i < parts.size())
+        {
+            if (i != 0)
+                normalizedPath += '/';
+            normalizedPath += parts[i];
+            ++i;
+        }
+        if (keepTrailingSlash && normalizedPath != "/")
+            normalizedPath += '/';
 
-		return true;
-	}
+        return true;
+    }
 
-	bool isAsciiAlnum(char byte)
-	{
-		return (byte >= 'A' && byte <= 'Z') || (byte >= 'a' && byte <= 'z') || (byte >= '0' && byte <= '9');
-	}
+    bool isAsciiAlnum(char byte)
+    {
+        return (byte >= 'A' && byte <= 'Z') || (byte >= 'a' && byte <= 'z') || (byte >= '0' && byte <= '9');
+    }
 
-	bool parseBoundedDecimal(const std::string& text, std::size_t maxValue, std::size_t& result)
-	{
-		if (text.empty())
-			return false;
+    bool isValidHostLabel(const std::string& label)
+    {
+        if (label.empty() || !isAsciiAlnum(label[0]) || !isAsciiAlnum(label[label.size() - 1]))
+            return false;
 
-		std::size_t number = 0;
-		std::size_t i = 0;
-		while (i < text.size())
-		{
-			if (text[i] < '0' || text[i] > '9')
-				return false;
+        std::size_t i = 1;
+        while (i < label.size())
+        {
+            if (!isAsciiAlnum(label[i]) && label[i] != '-')
+                return false;
+            ++i;
+        }
+        return true;
+    }
 
-			const std::size_t digit = text[i] - '0';
-			if (number > maxValue / 10 || (number == maxValue / 10 && digit > maxValue % 10))
-				return false;
+    bool isHttpVersion(const std::string& version)
+    {
+        if (version.size() != 8 || version.compare(0, 5, "HTTP/") != 0)
+            return false;
+        if (version[5] < '0' || version[5] > '9' || version[6] != '.')
+            return false;
+        return version[7] >= '0' && version[7] <= '9';
+    }
 
-			number = number * 10 + digit;
+    bool parseBoundedDecimal(const std::string& text, std::size_t maxValue, std::size_t& result)
+    {
+        if (text.empty())
+            return false;
 
-			++i;
-		}
+        std::size_t number = 0;
+        std::size_t i = 0;
+        while (i < text.size())
+        {
+            if (text[i] < '0' || text[i] > '9')
+                return false;
 
-		result = number;
-		return true;
-	}
+            const std::size_t digit = text[i] - '0';
+            if (number > maxValue / 10 || (number == maxValue / 10 && digit > maxValue % 10))
+                return false;
 
-	void skipOws(const std::string& text, std::size_t& pos)
-	{
-		while (pos < text.size() && (text[pos] == ' ' || text[pos] == '\t'))
-			++pos;
-	}
+            number = number * 10 + digit;
 
-	bool readToken(const std::string& text, std::size_t& pos)
-	{
-		static const std::string tokenChars =
-			"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$%&'*+-.^_`|~";
-		const std::size_t start = pos;
+            ++i;
+        }
 
-		while (pos < text.size() && tokenChars.find(text[pos]) != std::string::npos)
-			++pos;
-		return pos != start;
-	}
+        result = number;
+        return true;
+    }
 
-	// 呼び出し時点でposは値の先頭を指してる
-	// = の後ろにあるパラメーター値を1つ読み、`pos` を値の直後まで進める関数
-	bool readParameterValue(const std::string& text, std::size_t& pos)
-	{
-		if (pos == text.size() || text[pos] != '"')
-			return readToken(text, pos);
+    void skipOws(const std::string& text, std::size_t& pos)
+    {
+        while (pos < text.size() && (text[pos] == ' ' || text[pos] == '\t'))
+            ++pos;
+    }
 
-		++pos;
+    bool readToken(const std::string& text, std::size_t& pos)
+    {
+        static const std::string tokenChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$%&'*+-.^_`|~";
+        const std::size_t start = pos;
 
-		while (pos < text.size())
-		{
-			unsigned char byte = static_cast<unsigned char>(text[pos]);
-			++pos;
+        while (pos < text.size() && tokenChars.find(text[pos]) != std::string::npos)
+            ++pos;
+        return pos != start;
+    }
 
-			if (byte == '"')
-				return true;
-			if (byte == '\\')
-			{
-				if (pos == text.size())
-					return false;
-				byte = static_cast<unsigned char>(text[pos]);
-				++pos;
-			}
-			if ((byte < 0x20 && byte != '\t') || byte == 0x7f)
-				return false;
-		}
-		return false;
-	}
+    bool recordOnce(const std::string*& field, const std::string& value)
+    {
+        if (field != NULL)
+            return false;
+        field = &value;
+        return true;
+    }
+
+    bool readParameterValue(const std::string& text, std::size_t& pos)
+    {
+        if (pos == text.size() || text[pos] != '"')
+            return readToken(text, pos);
+
+        ++pos;
+
+        while (pos < text.size())
+        {
+            unsigned char byte = static_cast<unsigned char>(text[pos]);
+            ++pos;
+
+            if (byte == '"')
+                return true;
+            if (byte == '\\')
+            {
+                if (pos == text.size())
+                    return false;
+                byte = static_cast<unsigned char>(text[pos]);
+                ++pos;
+            }
+            if ((byte < 0x20 && byte != '\t') || byte == 0x7f)
+                return false;
+        }
+        return false;
+    }
 }
 
-// initialize
 HttpRequest::HttpRequest(std::size_t maxBodySize)
-: state_(INCOMPLETE), phase_(REQUEST_LINE), errorCode_(0), maxBodySize_(maxBodySize),
-	chunkCrlfBytes_(0), trailerBytes_(0), chunkExtensionBytes_(0), extensionStart_(std::string::npos),
-	pendingCR_(false), lineBytes_(0), headerBytes_(0), remainingBodyBytes_(0)
+    : state_(INCOMPLETE), phase_(REQUEST_LINE), errorCode_(0), maxBodySize_(maxBodySize),
+      chunkCrlfBytes_(0), trailerBytes_(0), chunkExtensionBytes_(0), extensionStart_(std::string::npos),
+      pendingCR_(false), lineBytes_(0), headerBytes_(0), remainingBodyBytes_(0)
 {
 }
 
@@ -202,7 +224,7 @@ const std::string& HttpRequest::getVersion() const
     return this->version_;
 }
 
-const std::vector<std::pair<std::string, std::string> >&HttpRequest::getHeaders() const
+const std::vector<std::pair<std::string, std::string> >& HttpRequest::getHeaders() const
 {
     return this->headers_;
 }
@@ -217,7 +239,7 @@ std::string HttpRequest::getHeader(const std::string& key) const
     {
         if (this->headers_[i].first == name)
             return this->headers_[i].second;
-		++i;
+        ++i;
     }
 
     return std::string();
@@ -253,44 +275,40 @@ void HttpRequest::fail(int code)
 
 bool HttpRequest::consumeLineByte(char byte)
 {
-	// 8KiB, default amount in nginx
     const std::size_t maxRequestLineBytes = 8 * 1024;
-	// 8KiB x 4, default amount in nginx
     const std::size_t maxHeaderBytes = 32 * 1024;
-	const std::size_t maxChunkSizeLineBytes = 8 * 1024;
-	const std::size_t maxChunkExtensionBytes = 32 * 1024;
-	const std::size_t maxTrailerBytes = 32 * 1024;
+    const std::size_t maxChunkSizeLineBytes = 8 * 1024;
+    const std::size_t maxChunkExtensionBytes = 32 * 1024;
+    const std::size_t maxTrailerBytes = 32 * 1024;
 
     if (this->phase_ == REQUEST_LINE && this->lineBytes_ >= maxRequestLineBytes)
     {
-		// 414 URI Too Long
         this->fail(414);
         return false;
     }
 
     if (this->phase_ == HEADERS && this->headerBytes_ >= maxHeaderBytes)
     {
-		// 431 Request Header Fields Too Large
         this->fail(431);
         return false;
     }
 
-	if (this->phase_ == CHUNK_SIZE && this->lineBytes_ >= maxChunkSizeLineBytes)
-	{
-		this->fail(400);
-		return false;
-	}
+    if (this->phase_ == CHUNK_SIZE && this->lineBytes_ >= maxChunkSizeLineBytes)
+    {
+        this->fail(400);
+        return false;
+    }
 
-	if (this->phase_ == TRAILERS && this->trailerBytes_ >= maxTrailerBytes)
-	{
-		this->fail(431);
-		return false;
-	}
+    if (this->phase_ == TRAILERS && this->trailerBytes_ >= maxTrailerBytes)
+    {
+        this->fail(431);
+        return false;
+    }
 
-    ++(this->lineBytes_);
+    ++this->lineBytes_;
 
     if (this->phase_ == HEADERS)
-        ++(this->headerBytes_);
+        ++this->headerBytes_;
     else if (this->phase_ == TRAILERS)
         ++this->trailerBytes_;
 
@@ -298,14 +316,11 @@ bool HttpRequest::consumeLineByte(char byte)
     {
         if (byte != '\n')
         {
-			// 400 Bad Request
             this->fail(400);
             return false;
         }
 
-		// request line end -> \r\n(correct method)
         this->pendingCR_ = false;
-		// line end
         return true;
     }
 
@@ -321,23 +336,24 @@ bool HttpRequest::consumeLineByte(char byte)
         return false;
     }
 
-	if (this->phase_ == CHUNK_SIZE)
-	{
-		if (this->extensionStart_ == std::string::npos && hexValue(byte) < 0)
-			this->extensionStart_ = this->line_.size();
+    // Count extension bytes across chunks, excluding the hexadecimal size and CRLF.
+    if (this->phase_ == CHUNK_SIZE)
+    {
+        if (this->extensionStart_ == std::string::npos && hexValue(byte) < 0)
+            this->extensionStart_ = this->line_.size();
 
-		if (this->extensionStart_ != std::string::npos)
-		{
-			const std::size_t currentExtensionBytes = this->line_.size() - this->extensionStart_;
+        if (this->extensionStart_ != std::string::npos)
+        {
+            const std::size_t currentExtensionBytes = this->line_.size() - this->extensionStart_;
 
-			if (currentExtensionBytes >= maxChunkExtensionBytes - this->chunkExtensionBytes_)
-			{
-				this->fail(400);
-				return false;
-			}
-		}
-	}
-	this->line_ += byte;
+            if (currentExtensionBytes >= maxChunkExtensionBytes - this->chunkExtensionBytes_)
+            {
+                this->fail(400);
+                return false;
+            }
+        }
+    }
+    this->line_ += byte;
     return false;
 }
 
@@ -346,23 +362,23 @@ void HttpRequest::resetLine()
     this->line_.clear();
     this->lineBytes_ = 0;
     this->pendingCR_ = false;
-	this->extensionStart_ = std::string::npos;
+    this->extensionStart_ = std::string::npos;
 }
 
 void HttpRequest::appendData(const char* data, std::size_t len)
 {
-	std::size_t i = 0;
+    std::size_t i = 0;
 
     while (i < len && this->state_ == INCOMPLETE)
     {
-		if (this->phase_ == FIXED_BODY || this->phase_ == CHUNK_DATA)
-		{
-			i += this->consumeBody(data + i, len - i);
-			continue;
-		}
+        if (this->phase_ == FIXED_BODY || this->phase_ == CHUNK_DATA)
+        {
+            i += this->consumeBody(data + i, len - i);
+            continue;
+        }
 
-		char byte = data[i];
-		++i;
+        const char byte = data[i];
+        ++i;
 
         if (this->phase_ == CHUNK_CRLF)
         {
@@ -386,10 +402,8 @@ void HttpRequest::appendData(const char* data, std::size_t len)
 
         if (this->state_ == INCOMPLETE)
             this->resetLine();
-
     }
 }
-
 
 void HttpRequest::parseRequestLine()
 {
@@ -398,7 +412,6 @@ void HttpRequest::parseRequestLine()
 
     if (firstSpace == std::string::npos || firstSpace == 0)
     {
-		// 400 Bad Request
         this->fail(400);
         return;
     }
@@ -406,8 +419,14 @@ void HttpRequest::parseRequestLine()
     const std::size_t targetStart = firstSpace + 1;
     const std::size_t secondSpace = line.find(' ', targetStart);
 
-    if (secondSpace == std::string::npos || secondSpace == targetStart || secondSpace + 1 == line.size()
-        || line.find(' ', secondSpace + 1) != std::string::npos || line.find('\t') != std::string::npos)
+    if (secondSpace == std::string::npos || secondSpace == targetStart)
+    {
+        this->fail(400);
+        return;
+    }
+
+    const std::size_t versionStart = secondSpace + 1;
+    if (line.find(' ', versionStart) != std::string::npos || line.find('\t') != std::string::npos)
     {
         this->fail(400);
         return;
@@ -415,32 +434,26 @@ void HttpRequest::parseRequestLine()
 
     const std::string method = line.substr(0, firstSpace);
     const std::string target = line.substr(targetStart, secondSpace - targetStart);
-    const std::string version = line.substr(secondSpace + 1);
+    const std::string version = line.substr(versionStart);
 
-	// Validate method token
     std::size_t pos = 0;
     const bool validMethod = readToken(method, pos) && pos == method.size();
 
-    // Validate HTTP version format
-    const bool validVersion = version.size() == 8 && version.compare(0, 5, "HTTP/") == 0
-        && version[5] >= '0' && version[5] <= '9' && version[6] == '.' && version[7] >= '0' && version[7] <= '9';
-
-    if (!validMethod || !validVersion)
+    if (!validMethod || !isHttpVersion(version))
     {
         this->fail(400);
         return;
     }
 
+    // HTTP-04 keeps the received minor version for CGI.
     if (version[5] != '1')
     {
-		// 505 HTTP Version Not Supported
         this->fail(505);
         return;
     }
 
     if (method != "GET" && method != "POST" && method != "DELETE")
     {
-		// 501 Not Implemented
         this->fail(501);
         return;
     }
@@ -461,7 +474,7 @@ void HttpRequest::parseRequestLine()
     this->phase_ = HEADERS;
 }
 
-// path only accept "origin-form"
+// Decode the path once. Validate percent escapes in the query without decoding them
 bool HttpRequest::parseRequestTarget(const std::string& target, std::string& path, std::string& query)
 {
     if (target.empty() || target[0] != '/')
@@ -470,98 +483,83 @@ bool HttpRequest::parseRequestTarget(const std::string& target, std::string& pat
     const std::size_t separator = target.find('?');
     const std::string rawPath = target.substr(0, separator);
     std::string rawQuery;
-	std::string decodedPath;
+    std::string decodedPath;
 
-	if (separator != std::string::npos)
-    	rawQuery = target.substr(separator + 1);
+    if (separator != std::string::npos)
+        rawQuery = target.substr(separator + 1);
 
-	std::size_t i = 0;
-	while (i < rawPath.size())
-	{
-		if (rawPath[i] == '%')
-		{
-			const int value = readPercentByte(rawPath, i);
-			if (value <= 0)
-				return false;
+    std::size_t i = 0;
+    while (i < rawPath.size())
+    {
+        if (rawPath[i] == '%')
+        {
+            const int value = readPercentByte(rawPath, i);
+            if (value <= 0)
+                return false;
 
-			decodedPath += static_cast<char>(value);
-			i = i + 2;
-		}
-		else
-		{
-			if (isTargetChar(rawPath[i]) == false)
-				return false;
-			decodedPath += rawPath[i];
-		}
-		++i;
-	}
+            decodedPath += static_cast<char>(value);
+            i += 3;
+            continue;
+        }
+        if (!isTargetChar(rawPath[i]))
+            return false;
+        decodedPath += rawPath[i];
+        ++i;
+    }
 
-	i = 0;
-	while (i < rawQuery.size())
-	{
-		if (rawQuery[i] == '%')
-		{
-			if (readPercentByte(rawQuery, i) < 0)
-				return false;
-			i = i + 2;
-		}
-		else if (rawQuery[i] != '?' && isTargetChar(rawQuery[i]) == false)
-			return false;
-		++i;
-	}
+    i = 0;
+    while (i < rawQuery.size())
+    {
+        if (rawQuery[i] == '%')
+        {
+            if (readPercentByte(rawQuery, i) < 0)
+                return false;
+            i += 3;
+            continue;
+        }
+        if (rawQuery[i] != '?' && !isTargetChar(rawQuery[i]))
+            return false;
+        ++i;
+    }
 
-	std::string normalizedPath;
-	if (normalizePath(decodedPath, normalizedPath) == false)
-		return false;
+    std::string normalizedPath;
+    if (normalizePath(decodedPath, normalizedPath) == false)
+        return false;
 
-	path.swap(normalizedPath);
-	query.swap(rawQuery);
-	return true;
+    path.swap(normalizedPath);
+    query.swap(rawQuery);
+    return true;
 }
-
 
 bool HttpRequest::parseHeaderFields(const std::string& line, std::string& name, std::string& value)
 {
-    // Read header name
     std::size_t colon = 0;
 
     if (!readToken(line, colon))
         return false;
 
-    // Require a colon immediately after the header name
     if (colon == line.size() || line[colon] != ':')
         return false;
 
-    std::string parsedName = line.substr(0, colon);
-    toLowerAscii(parsedName);
-
-    std::size_t i = 0;
-    std::string parsedValue = line.substr(colon + 1);
-    while (i < parsedValue.size())
+    std::size_t first = colon + 1;
+    skipOws(line, first);
+    std::size_t end = first;
+    std::size_t i = first;
+    while (i < line.size())
     {
-        const unsigned char byte = static_cast<unsigned char>(parsedValue[i]);
-		// ASCII 0~31 unavailable chars, 0x7f == delete
+        const unsigned char byte = static_cast<unsigned char>(line[i]);
         if ((byte < 0x20 && byte != '\t') || byte == 0x7f)
             return false;
-		++i;
+        if (byte != ' ' && byte != '\t')
+            end = i + 1;
+        ++i;
     }
 
-	// first occurance of normal char
-    const std::size_t first = parsedValue.find_first_not_of(" \t");
-    if (first == std::string::npos)
-        parsedValue.clear();
-    else
-    {
-		// last occurance of normal char
-        const std::size_t last = parsedValue.find_last_not_of(" \t");
-        parsedValue = parsedValue.substr(first, last - first + 1);
-    }
-
-    name.swap(parsedName);
-    value.swap(parsedValue);
+    name.assign(line, 0, colon);
+    toLowerAscii(name);
+    value.assign(line, first, end - first);
     return true;
 }
-
 
 void HttpRequest::parseHeaderLine()
 {
@@ -579,14 +577,13 @@ void HttpRequest::parseHeaderLine()
 
 void HttpRequest::finishHeaders()
 {
-	// Track headers that must appear at most once
     const std::string* host = NULL;
     const std::string* contentLength = NULL;
     const std::string* contentType = NULL;
     const std::string* transferEncoding = NULL;
     bool hasExpect = false;
 
-	std::size_t i = 0;
+    std::size_t i = 0;
 
     while (i < this->headers_.size())
     {
@@ -594,116 +591,108 @@ void HttpRequest::finishHeaders()
         const std::string& value = this->headers_[i].second;
         ++i;
 
-        const std::string** field = NULL;
-
+        bool unique = true;
         if (name == "host")
-            field = &host;
+            unique = recordOnce(host, value);
         else if (name == "content-length")
-            field = &contentLength;
+            unique = recordOnce(contentLength, value);
         else if (name == "content-type")
-            field = &contentType;
+            unique = recordOnce(contentType, value);
         else if (name == "transfer-encoding")
-            field = &transferEncoding;
+            unique = recordOnce(transferEncoding, value);
         else if (name == "expect")
             hasExpect = true;
 
-        if (field == NULL)
-            continue;
-
-        if (*field != NULL)
+        if (!unique)
         {
             this->fail(400);
             return;
         }
-        *field = &value;
-
     }
 
-    const bool requiresHost = this->version_ != "HTTP/1.0";
-    if (requiresHost && host == NULL)
+    const bool isHttp10 = this->version_ == "HTTP/1.0";
+    if (!isHttp10 && host == NULL)
     {
         this->fail(400);
         return;
     }
 
     if (host != NULL && HttpRequest::isValidHost(*host) == false)
-	{
-		this->fail(400);
-		return;
-	}
+    {
+        this->fail(400);
+        return;
+    }
 
-	if (transferEncoding != NULL && (contentLength != NULL || this->version_ == "HTTP/1.0"))
-	{
-		this->fail(400);
-		return;
-	}
+    if (transferEncoding != NULL && (contentLength != NULL || isHttp10))
+    {
+        this->fail(400);
+        return;
+    }
 
-	std::size_t bodyLength = 0;
-	if (contentLength != NULL && HttpRequest::parseContentLength(*contentLength, bodyLength) == false)
-	{
-		this->fail(400);
-		return;
-	}
+    std::size_t bodyLength = 0;
+    if (contentLength != NULL && HttpRequest::parseContentLength(*contentLength, bodyLength) == false)
+    {
+        this->fail(400);
+        return;
+    }
 
-	int transferEncodingStatus = 0;
-	if (transferEncoding != NULL)
-	{
-		transferEncodingStatus = HttpRequest::checkTransferEncoding(*transferEncoding);
-		if (transferEncodingStatus == 400)
-		{
-			this->fail(400);
-			return;
-		}
-	}
+    int transferEncodingStatus = 0;
+    if (transferEncoding != NULL)
+    {
+        transferEncodingStatus = HttpRequest::checkTransferEncoding(*transferEncoding);
+        if (transferEncodingStatus == 400)
+        {
+            this->fail(400);
+            return;
+        }
+    }
 
-	std::size_t index = 0;
-	while (index < this->headers_.size())
-	{
-		if (this->headers_[index].first == "connection" && HttpRequest::isValidConnection(this->headers_[index].second) == false)
-		{
-			this->fail(400);
-			return;
-		}
-		++index;
-	}
+    std::size_t index = 0;
+    while (index < this->headers_.size())
+    {
+        const std::pair<std::string, std::string>& header = this->headers_[index];
+        if (header.first == "connection" && !HttpRequest::isValidConnection(header.second))
+        {
+            this->fail(400);
+            return;
+        }
+        ++index;
+    }
 
-	if (bodyLength > this->maxBodySize_)
-	{
-		// 413 Content Too Large
-		this->fail(413);
-		return;
-	}
+    // Check all syntax errors before applying the 413, 501 and 417 priorities.
+    if (bodyLength > this->maxBodySize_)
+    {
+        this->fail(413);
+        return;
+    }
 
-	if (transferEncodingStatus == 501)
-	{
-		// 501 Not Implemented
-		this->fail(501);
-		return;
-	}
+    if (transferEncodingStatus == 501)
+    {
+        this->fail(501);
+        return;
+    }
 
-	if (requiresHost && hasExpect)
-	{
-		// 417 Expectation Failed
-		this->fail(417);
-		return;
-	}
+    if (!isHttp10 && hasExpect)
+    {
+        this->fail(417);
+        return;
+    }
 
-	if (transferEncoding != NULL)
-	{
-		this->phase_ = CHUNK_SIZE;
-		return;
-	}
+    if (transferEncoding != NULL)
+    {
+        this->phase_ = CHUNK_SIZE;
+        return;
+    }
 
-	if (bodyLength > 0)
-	{
-		this->remainingBodyBytes_ = bodyLength;
-		this->phase_ = FIXED_BODY;
-		return;
-	}
+    if (bodyLength > 0)
+    {
+        this->remainingBodyBytes_ = bodyLength;
+        this->phase_ = FIXED_BODY;
+        return;
+    }
 
-	this->state_ = COMPLETE;
+    this->state_ = COMPLETE;
 }
-
 
 bool HttpRequest::isValidHost(const std::string& value)
 {
@@ -720,7 +709,6 @@ bool HttpRequest::isValidHost(const std::string& value)
     if (hostName.empty())
         return false;
 
-	//完全修飾ドメイン名を許容
     if (hostName[hostName.size() - 1] == '.')
         hostName.erase(hostName.size() - 1);
 
@@ -729,29 +717,18 @@ bool HttpRequest::isValidHost(const std::string& value)
 
     std::size_t labelCount = 0;
     bool allLabelsNumeric = true;
-	// 0~255
     bool octetsInRange = true;
     std::size_t start = 0;
 
-	// divide by '.', analyze one by one from host name
     while (start < hostName.size())
     {
         std::size_t end = hostName.find('.', start);
         if (end == std::string::npos)
             end = hostName.size();
 
-        if (start == end || isAsciiAlnum(hostName[start]) == false || isAsciiAlnum(hostName[end - 1]) == false)
-            return false;
-
         const std::string label = hostName.substr(start, end - start);
-		std::size_t i = 0;
-
-        while (i < label.size())
-        {
-            if (isAsciiAlnum(label[i]) == false && label[i] != '-')
-                return false;
-			++i;
-        }
+        if (!isValidHostLabel(label))
+            return false;
 
         if (label.find_first_not_of("0123456789") != std::string::npos)
             allLabelsNumeric = false;
@@ -766,19 +743,17 @@ bool HttpRequest::isValidHost(const std::string& value)
         start = end + 1;
     }
 
-	// IPv4 check
-    if (labelCount == 4 && allLabelsNumeric == true)
+    // Only four numeric labels are treated as an IPv4 address.
+    if (labelCount == 4 && allLabelsNumeric)
         return octetsInRange;
 
     return true;
 }
 
-
 bool HttpRequest::parseContentLength(const std::string& value, std::size_t& length)
 {
     return parseBoundedDecimal(value, std::numeric_limits<std::size_t>::max(), length);
 }
-
 
 int HttpRequest::checkTransferEncoding(const std::string& value)
 {
@@ -798,7 +773,7 @@ int HttpRequest::checkTransferEncoding(const std::string& value)
         }
 
         const std::size_t start = pos;
-        if (sawChunked == true || readToken(value, pos) == false)
+        if (sawChunked || !readToken(value, pos))
             return 400;
 
         std::string coding = value.substr(start, pos - start);
@@ -840,7 +815,7 @@ int HttpRequest::checkTransferEncoding(const std::string& value)
 
     if (sawChunked == false)
         return 400;
-    if (sawUnsupported == true)
+    if (sawUnsupported)
         return 501;
     return 0;
 }
@@ -871,7 +846,6 @@ bool HttpRequest::isValidConnection(const std::string& value)
     return true;
 }
 
-
 std::size_t HttpRequest::consumeBody(const char* data, std::size_t len)
 {
     std::size_t count = len;
@@ -882,15 +856,15 @@ std::size_t HttpRequest::consumeBody(const char* data, std::size_t len)
     this->remainingBodyBytes_ -= count;
 
     if (this->remainingBodyBytes_ == 0)
-	{
-		if (this->phase_ == FIXED_BODY)
-			this->state_ = COMPLETE;
-		else
-		{
-			this->chunkCrlfBytes_ = 0;
-			this->phase_ = CHUNK_CRLF;
-		}
-	}
+    {
+        if (this->phase_ == FIXED_BODY)
+            this->state_ = COMPLETE;
+        else
+        {
+            this->chunkCrlfBytes_ = 0;
+            this->phase_ = CHUNK_CRLF;
+        }
+    }
 
     return count;
 }
@@ -936,7 +910,6 @@ void HttpRequest::parseChunkSizeLine()
     std::size_t size = 0;
     std::size_t pos = 0;
 
-	// Parse the hexadecimal chunk size and detect overflow
     while (pos < this->line_.size())
     {
         const int value = hexValue(this->line_[pos]);
@@ -960,13 +933,14 @@ void HttpRequest::parseChunkSizeLine()
         return;
     }
 
-    if (size > (this->maxBodySize_ - this->body_.size()))
+    // Reject an oversized chunk before waiting for its data.
+    if (size > this->maxBodySize_ - this->body_.size())
     {
         this->fail(413);
         return;
     }
 
-	this->chunkExtensionBytes_ += this->line_.size() - pos;
+    this->chunkExtensionBytes_ += this->line_.size() - pos;
 
     this->remainingBodyBytes_ = size;
     if (size == 0)
